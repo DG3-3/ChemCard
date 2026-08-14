@@ -11,6 +11,7 @@ export * from "./player";
 export * from "./market";
 export * from "./penalty";
 export * from "./vote";
+export * from "./skill";
 export * from "./game";
 export * from "./save";
 export * from "./protocol";

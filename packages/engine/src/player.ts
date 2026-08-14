@@ -2,6 +2,14 @@
 
 import type { Card, CardType } from "./types";
 
+/** 队伍（game.ts Team 的轻量引用；避免循环 import） */
+export interface TeamLike {
+  id: number;
+  playerIds: number[];
+  ph: number;
+  beakerCapacity: number;
+}
+
 export interface PenaltyInstance {
   /** 惩罚实例 id（用于移除） */
   id: string;
@@ -21,8 +29,12 @@ export class Player {
   readonly id: number;
   name: string;
   hand: Card[] = [];
-  ph = 0;
-  beakerCapacity: number;
+  /** 个人 pH（组队模式经 team 代理读写队杯） */
+  private _ph = 0;
+  /** 个人烧杯容量（组队模式代理队容量） */
+  private _beakerCapacity: number;
+  /** 组队模式所属队伍（setTeam 注入；null = 尚未设置） */
+  private _team: TeamLike | null = null;
   penalties: PenaltyInstance[] = [];
   /** 借来的市场牌（持有的元素牌之一） */
   borrowedCard: Card | null = null;
@@ -30,11 +42,47 @@ export class Player {
   borrowSlotIndex: number | null = null;
   /** 归还期限所在轮（含该轮）；逾期判定见 game.ts */
   borrowDeadlineRound: number | null = null;
+  /** 组队模式所属队伍 id（个人模式为 -1） */
+  teamId = -1;
+  /** 技能冷却：skillId → 剩余轮数（0 = 可用） */
+  skillCooldowns: Record<string, number> = {};
+  /** 本回合激活的技能标记（回合结束自动清除） */
+  skillActive: { ph10?: boolean; mix?: boolean } = {};
+  /** 已完成的完整回合数（组队「按队算轮」与技能冷却用） */
+  turnsCompleted = 0;
 
   constructor(id: number, name: string, beakerCapacity: number) {
     this.id = id;
     this.name = name;
-    this.beakerCapacity = beakerCapacity;
+    this._beakerCapacity = beakerCapacity;
+  }
+
+  /** 绑定队伍（组队模式共杯；个人模式每人一队） */
+  setTeam(team: TeamLike): void {
+    this._team = team;
+  }
+
+  /** pH 读写（组队模式代理到队杯） */
+  get ph(): number {
+    return this._team ? this._team.ph : this._ph;
+  }
+  set ph(v: number) {
+    if (this._team) this._team.ph = v;
+    else this._ph = v;
+  }
+
+  /** 烧杯容量读写（组队模式代理到队容量） */
+  get beakerCapacity(): number {
+    return this._team ? this._team.beakerCapacity : this._beakerCapacity;
+  }
+  set beakerCapacity(v: number) {
+    if (this._team) this._team.beakerCapacity = v;
+    else this._beakerCapacity = v;
+  }
+
+  /** 技能冷却剩余轮数 */
+  skillCooldown(skillId: string): number {
+    return this.skillCooldowns[skillId] ?? 0;
   }
 
   // ---- 手牌 ----

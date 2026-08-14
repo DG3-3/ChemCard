@@ -4,7 +4,9 @@ import { useGameStore } from "../stores/game";
 import CardView from "./CardView.vue";
 import VoteModal from "./VoteModal.vue";
 import SettlementModal from "./SettlementModal.vue";
-import type { Card, PlayOption, Compound } from "@chemcard/engine";
+import SkillModal from "./SkillModal.vue";
+import { SKILLS, type SkillId } from "@chemcard/engine";
+import type { Card, PlayOption, Compound, Team } from "@chemcard/engine";
 
 const store = useGameStore();
 const snap = computed(() => store.snap);
@@ -27,6 +29,22 @@ const selectedCard = computed<Card | null>(() => {
   const s = snap.value;
   if (!s || !selectedCardId.value) return null;
   return s.players[s.currentPlayerIdx]?.hand.find((c) => c.instanceId === selectedCardId.value) ?? null;
+});
+
+/** 当前玩家手牌（自动整理：元素按 pH 升序 → 数字升序 → 符号） */
+const currentHand = computed<Card[]>(() => {
+  const s = snap.value;
+  const hand = s?.players[s.currentPlayerIdx]?.hand ?? [];
+  if (!store.sortHand) return hand;
+  const rank = (c: Card) => (c.type === "element" ? 0 : c.type === "number" ? 1 : 2);
+  const ph = (c: Card) => (c.type === "element" ? c.ph ?? 0 : 0);
+  return [...hand].sort(
+    (a, b) =>
+      rank(a) - rank(b) ||
+      ph(a) - ph(b) ||
+      (a.element ?? "").localeCompare(b.element ?? "") ||
+      (a.value ?? 0) - (b.value ?? 0),
+  );
 });
 
 const optionsForSelected = computed<PlayOption[]>(() => {
@@ -111,6 +129,35 @@ const voteCountdown = computed(() => {
   if (!v) return 0;
   return Math.max(0, Math.ceil((v.deadline - Date.now()) / 1000));
 });
+
+// ---- 技能（FR-3.8，二期） ----
+const skillPanel = computed(() => {
+  const s = snap.value;
+  if (!s?.skillsEnabled) return null;
+  if (s.phase !== "turn-start" && s.phase !== "play") return null;
+  return s.players[s.currentPlayerIdx] ?? null;
+});
+function useSkill(id: SkillId) {
+  store.useSkill(id);
+  if (snap.value?.skillPending) skillModalOpen.value = true;
+}
+const skillModalOpen = ref(false);
+function resolveSkill(opts: { keepCardId?: string; draw?: boolean; discard?: boolean; cancel?: boolean }) {
+  store.skillResolve(opts);
+  skillModalOpen.value = false;
+}
+const skillEffectText = computed(() => {
+  const s = snap.value;
+  if (!s) return "";
+  const parts: string[] = [];
+  if (s.noMarket && s.noMarket.round === s.round) parts.push("禁市场生效中");
+  if (s.noChemistry && s.noChemistry.round === s.round) parts.push("禁化学式生效中");
+  return parts.join(" · ");
+});
+
+// ---- 组队（FR-3.9，二期） ----
+const teamLabel = (t: Team) =>
+  t.playerIds.map((id) => snap.value?.players[id]?.name ?? `玩家${id + 1}`).join("、");
 </script>
 
 <template>
@@ -121,6 +168,7 @@ const voteCountdown = computed(() => {
       <span class="cur">当前：{{ snap.players[snap.currentPlayerIdx]?.name }}</span>
       <span>阶段：{{ snap.phase }}</span>
       <span class="dim">牌堆 元素{{ snap.deckCounts.element }} 数字{{ snap.deckCounts.number }} 符号{{ snap.deckCounts.symbol }} 惩罚{{ snap.deckCounts.penalty }}</span>
+      <span v-if="skillEffectText" class="skill-effect">{{ skillEffectText }}</span>
       <div class="spacer" />
       <button class="ghost" @click="saveNow">存档</button>
       <button class="ghost" @click="backToMenu">退出</button>
@@ -157,7 +205,7 @@ const voteCountdown = computed(() => {
         <div class="board">
           <template v-for="(token, i) in snap.board" :key="i">
             <span v-if="token.card.type === 'symbol'" class="sym">{{ token.card.symbol }}</span>
-            <CardView v-else :card="token.card" :dimmed="i < snap.board.length - 2" />
+            <CardView v-else :card="token.card" :as-element="token.asElement" :dimmed="i < snap.board.length - 2" />
           </template>
           <p v-if="!snap.board.length" class="empty">新的一轮，请打出元素牌</p>
           <p v-else class="formula" v-html="formulaText"></p>
@@ -172,6 +220,17 @@ const voteCountdown = computed(() => {
             <button class="danger" :disabled="plays.length > 0" @click="store.cannotPlay()">无法出牌</button>
             <button :disabled="!store.game?.config.voteEnabled" @click="store.challenge()">质疑</button>
           </template>
+        </div>
+
+        <!-- 技能区（二期，默认关） -->
+        <div v-if="skillPanel" class="skills">
+          <span class="dim">技能</span>
+          <button v-for="sk in SKILLS" :key="sk.id" :disabled="skillPanel.skillCooldowns[sk.id] > 0" :title="sk.desc"
+            @click="useSkill(sk.id as SkillId)">
+            {{ sk.name }}
+            <span v-if="skillPanel.skillCooldowns[sk.id] > 0" class="cd">冷却{{ skillPanel.skillCooldowns[sk.id] }}</span>
+            <span v-else class="cd ready">可发动</span>
+          </button>
         </div>
 
         <!-- 出牌选项 -->
@@ -192,9 +251,11 @@ const voteCountdown = computed(() => {
 
         <!-- 手牌 -->
         <div class="hand-wrap">
-          <h3>{{ snap.players[snap.currentPlayerIdx]?.name }} 的手牌</h3>
+          <h3>{{ snap.players[snap.currentPlayerIdx]?.name }} 的手牌
+            <span class="dim sort-toggle" @click="store.toggleSortHand()">{{ store.sortHand ? "整理中 ✓" : "未整理" }}</span>
+          </h3>
           <div class="hand">
-            <div v-for="card in snap.players[snap.currentPlayerIdx]?.hand" :key="card.instanceId" class="hand-card" @click="selectCard(card)">
+            <div v-for="card in currentHand" :key="card.instanceId" class="hand-card" @click="selectCard(card)">
               <CardView :card="card" :selected="selectedCardId === card.instanceId" :dimmed="!plays.some((p) => p.cardId === card.instanceId) && !risky.some((p) => p.cardId === card.instanceId)" />
               <div v-if="marketAction === 'borrow' && canBorrow" class="hand-action" @click.stop="pickPledge(card)">抵押</div>
               <div v-else-if="marketAction === 'return' && canReturn" class="hand-action" @click.stop="doReturn(card)">归还</div>
@@ -203,22 +264,46 @@ const voteCountdown = computed(() => {
         </div>
       </section>
 
-      <!-- 右：烧杯 -->
+      <!-- 右：烧杯（组队 = 队杯） -->
       <aside class="beakers">
-        <div v-for="p in snap.players" :key="p.id" class="beaker" :class="{ current: p.id === snap.currentPlayerIdx }">
-          <div class="b-head">
-            <span>{{ p.name }}</span>
-            <span class="ph">{{ p.ph.toFixed(2) }} / {{ p.beakerCapacity }}</span>
+        <template v-if="snap.teamMode">
+          <div v-for="t in snap.teams" :key="t.id" class="beaker" :class="{ current: t.playerIds.includes(snap.currentPlayerIdx) }">
+            <div class="b-head">
+              <span>{{ teamLabel(t) }}</span>
+              <span class="ph">{{ t.ph.toFixed(2) }} / {{ t.beakerCapacity }}</span>
+            </div>
+            <div class="bar">
+              <div class="fill" :style="{ width: Math.min(100, (t.ph / t.beakerCapacity) * 100) + '%' }"></div>
+            </div>
+            <div v-for="pid in t.playerIds" :key="pid" class="member">
+              <span class="dim">{{ snap.players[pid]?.name }}：手牌 {{ snap.players[pid]?.hand.length }}</span>
+              <div class="penalties">
+                <span v-for="(pn, i) in snap.players[pid]?.penalties" :key="i" class="pen-chip" :class="pn.duration"
+                  :title="pn.duration === 'rounds' ? `限期惩罚，剩 ${pn.roundsLeft} 轮` : pn.duration === 'permanent' ? '永久生效' : '一次性'"
+                >{{ pn.name }}<template v-if="pn.duration === 'rounds'">·剩{{ pn.roundsLeft }}轮</template><template v-else-if="pn.duration === 'permanent'">·永久</template></span>
+                <span v-if="snap.players[pid]?.borrowedCardId" class="pen-chip borrow">借牌中</span>
+              </div>
+            </div>
           </div>
-          <div class="bar">
-            <div class="fill" :style="{ width: Math.min(100, (p.ph / p.beakerCapacity) * 100) + '%' }"></div>
+        </template>
+        <template v-else>
+          <div v-for="p in snap.players" :key="p.id" class="beaker" :class="{ current: p.id === snap.currentPlayerIdx }">
+            <div class="b-head">
+              <span>{{ p.name }}</span>
+              <span class="ph">{{ p.ph.toFixed(2) }} / {{ p.beakerCapacity }}</span>
+            </div>
+            <div class="bar">
+              <div class="fill" :style="{ width: Math.min(100, (p.ph / p.beakerCapacity) * 100) + '%' }"></div>
+            </div>
+            <div class="penalties">
+              <span v-for="(pn, i) in p.penalties" :key="i" class="pen-chip" :class="pn.duration"
+                :title="pn.duration === 'rounds' ? `限期惩罚，剩 ${pn.roundsLeft} 轮` : pn.duration === 'permanent' ? '永久生效' : '一次性'"
+              >{{ pn.name }}<template v-if="pn.duration === 'rounds'">·剩{{ pn.roundsLeft }}轮</template><template v-else-if="pn.duration === 'permanent'">·永久</template></span>
+              <span v-if="p.borrowedCardId" class="pen-chip borrow">借牌中</span>
+            </div>
+            <div class="other-hand dim">手牌 {{ p.hand.length }}</div>
           </div>
-          <div class="penalties">
-            <span v-for="(pn, i) in p.penalties" :key="i" class="pen-chip" :title="pn.name">{{ pn.name }}</span>
-            <span v-if="p.borrowedCardId" class="pen-chip borrow">借牌中</span>
-          </div>
-          <div class="other-hand dim">手牌 {{ p.hand.length }}</div>
-        </div>
+        </template>
       </aside>
     </main>
 
@@ -230,6 +315,7 @@ const voteCountdown = computed(() => {
     <!-- 弹窗 -->
     <VoteModal v-if="snap.phase === 'vote' && snap.vote" :session="snap.vote" :countdown="voteCountdown" />
     <SettlementModal v-if="snap.phase === 'settlement'" />
+    <SkillModal v-if="skillModalOpen && snap.skillPending" :pending="snap.skillPending" @resolve="resolveSkill" />
     <div v-if="snap.phase === 'game-over' && snap.gameOver" class="overlay">
       <div class="overlay-card">
         <h2>游戏结束</h2>
@@ -263,6 +349,13 @@ const voteCountdown = computed(() => {
 .cur {
   color: var(--accent);
   font-weight: 700;
+}
+.skill-effect {
+  color: #ffb3b3;
+  font-weight: 700;
+  background: #6e2f3d;
+  border-radius: 4px;
+  padding: 1px 6px;
 }
 .dim {
   color: var(--text-dim);
@@ -367,6 +460,29 @@ const voteCountdown = computed(() => {
   gap: 10px;
   margin: 10px 0;
 }
+.skills {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.skills button {
+  font-size: 12px;
+  padding: 3px 8px;
+}
+.skills .cd {
+  margin-left: 4px;
+  font-size: 10px;
+  color: var(--text-dim);
+}
+.skills .cd.ready {
+  color: var(--ok);
+}
+.member {
+  margin-top: 4px;
+  font-size: 12px;
+}
 .play-options {
   display: flex;
   gap: 8px;
@@ -388,6 +504,17 @@ const voteCountdown = computed(() => {
 }
 .hand-wrap {
   margin-top: 4px;
+}
+.sort-toggle {
+  margin-left: 8px;
+  cursor: pointer;
+  font-size: 11px;
+  border: 1px dashed #ffffff30;
+  border-radius: 4px;
+  padding: 0 4px;
+}
+.sort-toggle:hover {
+  color: var(--text);
 }
 .hand {
   display: flex;
@@ -452,6 +579,15 @@ const voteCountdown = computed(() => {
   border-radius: 4px;
   font-size: 10px;
   padding: 1px 5px;
+}
+.pen-chip.permanent {
+  background: #6b46a1; /* 永久：紫色 */
+}
+.pen-chip.rounds {
+  background: #b07a2a; /* 限期：橙色，附剩余轮数 */
+}
+.pen-chip.once {
+  background: #52525e; /* 一次性：灰色 */
 }
 .pen-chip.borrow {
   background: #2d5b8f;

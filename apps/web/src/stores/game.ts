@@ -30,6 +30,8 @@ export const useGameStore = defineStore("game", {
     lastError: "",
     saveName: "",
     tickTimer: null as ReturnType<typeof setInterval> | null,
+    /** 自动整理手牌（排序显示，不影响引擎手牌顺序）；默认开，localStorage 持久化 */
+    sortHand: localStorage.getItem("chemcard-sorthand") !== "0",
   }),
   actions: {
     init() {
@@ -40,6 +42,11 @@ export const useGameStore = defineStore("game", {
 
     go(screen: Screen) {
       this.screen = screen;
+    },
+
+    toggleSortHand() {
+      this.sortHand = !this.sortHand;
+      localStorage.setItem("chemcard-sorthand", this.sortHand ? "1" : "0");
     },
 
     startGame(cfg: GameConfig) {
@@ -111,6 +118,12 @@ export const useGameStore = defineStore("game", {
     },
     returnBorrow(cardId: string) {
       return this.run(() => this.game!.returnBorrow(cardId));
+    },
+    useSkill(skillId: string) {
+      return this.run(() => this.game!.useSkill(skillId as never));
+    },
+    skillResolve(opts: { keepCardId?: string; draw?: boolean; discard?: boolean; cancel?: boolean }) {
+      return this.run(() => this.game!.skillResolve(opts));
     },
     finishTurnStart() {
       return this.run(() => {

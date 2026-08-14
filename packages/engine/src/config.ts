@@ -19,6 +19,10 @@ export interface GameConfig {
   marketReturnRounds: number;
   /** 技能开关（二期，默认关） */
   skillsEnabled: boolean;
+  /** 队伍模式（二期）：相邻 teamSize 人一队、共用一个烧杯（默认关） */
+  teamMode: boolean;
+  /** 每队人数（默认 2） */
+  teamSize: number;
   /** 随机种子（undefined = 随机） */
   seed?: number;
 }
@@ -34,6 +38,8 @@ export function standardPreset(): GameConfig {
     voteTimeoutMs: 30_000,
     marketReturnRounds: 3,
     skillsEnabled: false,
+    teamMode: false,
+    teamSize: 2,
   };
 }
 
@@ -48,5 +54,6 @@ export function validateConfig(cfg: GameConfig): string[] {
   if (cfg.voteTimeoutMs < 1000) errors.push(`投票时限需 ≥1000ms`);
   if (cfg.marketReturnRounds < 1) errors.push(`市场归还期限需 ≥1 轮`);
   if (cfg.playerNames.length > cfg.numPlayers) errors.push("玩家名数量超过人数");
+  if (cfg.teamSize < 1 || cfg.teamSize > cfg.numPlayers) errors.push(`每队人数需在 1–${cfg.numPlayers}`);
   return errors;
 }
