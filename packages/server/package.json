@@ -1,0 +1,14 @@
+{
+  "name": "@chemcard/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "ChemCard 联机服务端骨架（二期实现，本期仅占位）",
+  "main": "src/index.ts",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@chemcard/engine": "*"
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "name": "@chemcard/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "ChemCard 前端（Vue 3 + Vite + Pinia）",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "typecheck": "vue-tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@chemcard/engine": "*",
+    "pinia": "^3.0.1",
+    "vue": "^3.5.13"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^5.2.1",
+    "vite": "^6.0.7",
+    "vue-tsc": "^2.2.0"
+  }
+}

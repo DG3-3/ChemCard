@@ -1,0 +1,192 @@
+/**
+ * 存档/读档（FR-3.12）：JSON + 版本 + 校验和；损坏/不兼容拒绝加载（D-18）
+ * 存储适配器抽象：localStorage（浏览器）可替换为文件/远端。
+ */
+
+import { CompoundIndex } from "./compounds";
+import type { GameConfig } from "./config";
+import { Game, type Snapshot } from "./game";
+import { loadCards, validateCardData } from "./cards";
+import type { Card, CardDataFile } from "./types";
+
+export interface SaveStorage {
+  list(): string[];
+  load(key: string): string | null;
+  save(key: string, data: string): void;
+  remove(key: string): void;
+}
+
+export const SAVE_PREFIX = "chemcard-save-";
+
+export function localStorageStorage(): SaveStorage {
+  return {
+    list: () => {
+      const out: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k?.startsWith(SAVE_PREFIX)) out.push(k.slice(SAVE_PREFIX.length));
+      }
+      return out;
+    },
+    load: (key) => localStorage.getItem(SAVE_PREFIX + key),
+    save: (key, data) => localStorage.setItem(SAVE_PREFIX + key, data),
+    remove: (key) => localStorage.removeItem(SAVE_PREFIX + key),
+  };
+}
+
+/** 轻量校验和（djb2） */
+export function checksum(text: string): string {
+  let h = 5381;
+  for (let i = 0; i < text.length; i++) {
+    h = ((h << 5) + h + text.charCodeAt(i)) | 0;
+  }
+  return (h >>> 0).toString(36);
+}
+
+export interface SaveData {
+  version: number;
+  savedAt: string;
+  checksum: string;
+  config: GameConfig;
+  round: number;
+  currentPlayerIdx: number;
+  starterIdx: number;
+  phase: string;
+  /** instanceId → 状态（手牌/牌堆/场上/市场） */
+  deckPiles: Record<string, string[]>;
+  deckDiscards: Record<string, string[]>;
+  board: Array<{ cardId: string; playerId: number; value: number }>;
+  marketSlots: Array<{ cardId: string | null; replacementId: string | null }>;
+  players: Array<{
+    id: number;
+    name: string;
+    ph: number;
+    beakerCapacity: number;
+    hand: string[];
+    penalties: Array<{
+      id: string;
+      defId: string;
+      name: string;
+      effect: string;
+      duration: "permanent" | "once" | "rounds";
+      roundsLeft: number | null;
+      acquiredRound: number;
+    }>;
+    borrowedCardId: string | null;
+    borrowSlotIndex: number | null;
+    borrowDeadlineRound: number | null;
+  }>;
+  gameOver: { loserId: number; loserName: string } | null;
+}
+
+export const SAVE_VERSION = 1;
+
+/** 序列化对局为可存储 JSON 字符串 */
+export function serializeGame(game: Game): string {
+  const cardById = new Map<string, Card>();
+  for (const c of game.deps.cards) cardById.set(c.instanceId, c);
+  const idOf = (c: Card | null | undefined) => c?.instanceId ?? null;
+
+  const data: SaveData = {
+    version: SAVE_VERSION,
+    savedAt: new Date().toISOString(),
+    checksum: "",
+    config: game.config,
+    round: game.round,
+    currentPlayerIdx: game.currentPlayerIdx,
+    starterIdx: game.starterIdx,
+    phase: game.phase,
+    deckPiles: {
+      element: game.decks.element.pile.map(idOf).filter(Boolean) as string[],
+      number: game.decks.number.pile.map(idOf).filter(Boolean) as string[],
+      symbol: game.decks.symbol.pile.map(idOf).filter(Boolean) as string[],
+      penalty: game.decks.penalty.pile.map(idOf).filter(Boolean) as string[],
+    },
+    deckDiscards: {
+      element: game.decks.element.discard.map(idOf).filter(Boolean) as string[],
+      number: game.decks.number.discard.map(idOf).filter(Boolean) as string[],
+      symbol: game.decks.symbol.discard.map(idOf).filter(Boolean) as string[],
+      penalty: game.decks.penalty.discard.map(idOf).filter(Boolean) as string[],
+    },
+    board: game.board.map((t) => ({ cardId: t.card.instanceId, playerId: t.playerId, value: t.value })),
+    marketSlots: game.market.slots.map((s) => ({ cardId: idOf(s.card), replacementId: idOf(s.replacement) })),
+    players: game.players.map((p) => ({
+      id: p.id,
+      name: p.name,
+      ph: p.ph,
+      beakerCapacity: p.beakerCapacity,
+      hand: p.hand.map(idOf).filter(Boolean) as string[],
+      penalties: p.penalties.map((x) => ({ ...x })),
+      borrowedCardId: idOf(p.borrowedCard),
+      borrowSlotIndex: p.borrowSlotIndex,
+      borrowDeadlineRound: p.borrowDeadlineRound,
+    })),
+    gameOver: game.gameOver,
+  };
+
+  const body = JSON.stringify(data);
+  const sum = checksum(body);
+  return JSON.stringify({ ...data, checksum: sum });
+}
+
+/** 从存档 JSON 恢复对局；损坏/不兼容返回错误信息 */
+export function deserializeGame(
+  json: string,
+  cardData: CardDataFile,
+  compoundIndex: CompoundIndex,
+): { ok: true; game: Game } | { ok: false; error: string } {
+  let parsed: SaveData;
+  try {
+    parsed = JSON.parse(json) as SaveData;
+  } catch {
+    return { ok: false, error: "存档损坏：无法解析 JSON" };
+  }
+  if (parsed.version !== SAVE_VERSION) {
+    return { ok: false, error: `存档版本不兼容（存档 v${parsed.version}，当前 v${SAVE_VERSION}）` };
+  }
+  const body = JSON.stringify({ ...parsed, checksum: "" });
+  if (checksum(body) !== parsed.checksum) {
+    return { ok: false, error: "存档校验和不匹配：文件已损坏或被篡改" };
+  }
+  const cardErrors = validateCardData(cardData);
+  if (cardErrors.length) return { ok: false, error: `卡牌数据异常：${cardErrors.join("; ")}` };
+
+  const cards = loadCards(cardData);
+  const cardById = new Map(cards.map((c) => [c.instanceId, c]));
+  const find = (id: string | null): Card | null => (id ? cardById.get(id) ?? null : null);
+
+  // 重建对局（不洗牌、不发牌，直接恢复状态）
+  const game = new Game(parsed.config, { cards, compoundIndex }, parsed.config.seed);
+  game.round = parsed.round;
+  game.currentPlayerIdx = parsed.currentPlayerIdx;
+  game.starterIdx = parsed.starterIdx;
+  game.phase = parsed.phase as Snapshot["phase"];
+  game.gameOver = parsed.gameOver;
+
+  for (const type of ["element", "number", "symbol", "penalty"] as const) {
+    game.decks[type].pile = (parsed.deckPiles[type] ?? []).map(find).filter(Boolean) as Card[];
+    game.decks[type].discard = (parsed.deckDiscards[type] ?? []).map(find).filter(Boolean) as Card[];
+  }
+  game.board = parsed.board
+    .map((t) => {
+      const card = find(t.cardId);
+      return card ? { card, playerId: t.playerId, value: t.value } : null;
+    })
+    .filter(Boolean) as Snapshot["board"];
+  game.market.slots = parsed.marketSlots.map((s) => ({ card: find(s.cardId), replacement: find(s.replacementId) }));
+
+  parsed.players.forEach((sp) => {
+    const p = game.players[sp.id];
+    if (!p) return;
+    p.name = sp.name;
+    p.ph = sp.ph;
+    p.beakerCapacity = sp.beakerCapacity;
+    p.hand = sp.hand.map(find).filter(Boolean) as Card[];
+    p.penalties = sp.penalties.map((x) => ({ ...x }));
+    p.borrowedCard = find(sp.borrowedCardId);
+    p.borrowSlotIndex = sp.borrowSlotIndex;
+    p.borrowDeadlineRound = sp.borrowDeadlineRound;
+  });
+
+  return { ok: true, game };
+}

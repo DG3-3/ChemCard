@@ -1,0 +1,61 @@
+:root {
+  --bg: #14212e;
+  --panel: #1f3b5c;
+  --panel-light: #2a4d76;
+  --accent: #7fc7ff;
+  --warn: #ffb347;
+  --danger: #ff6b6b;
+  --ok: #7be0a3;
+  --text: #e8eef5;
+  --text-dim: #9fb2c6;
+  font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", "WenQuanYi Micro Hei", sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--text);
+  height: 100%;
+}
+
+#app {
+  height: 100%;
+}
+
+button {
+  font-family: inherit;
+  cursor: pointer;
+  border: none;
+  border-radius: 6px;
+  padding: 8px 14px;
+  background: var(--panel-light);
+  color: var(--text);
+  font-size: 14px;
+  transition: filter 0.15s;
+}
+button:hover:not(:disabled) {
+  filter: brightness(1.2);
+}
+button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+button.primary {
+  background: var(--accent);
+  color: #0b2233;
+  font-weight: 700;
+}
+button.danger {
+  background: var(--danger);
+  color: #fff;
+}
+button.ghost {
+  background: transparent;
+  border: 1px solid var(--panel-light);
+}

@@ -1,0 +1,611 @@
+{
+  "version": 1,
+  "generatedAt": "2026-08-14T06:23:23.476Z",
+  "summary": {
+    "beaker": 8,
+    "element": 122,
+    "symbol": 30,
+    "number": 44,
+    "penalty": 28,
+    "total": 232
+  },
+  "cards": [
+    {
+      "id": "B01",
+      "type": "beaker",
+      "name": "烧杯",
+      "count": 8
+    },
+    {
+      "id": "E01",
+      "type": "element",
+      "name": "O",
+      "count": 10,
+      "ph": 0.2,
+      "special": null
+    },
+    {
+      "id": "E02",
+      "type": "element",
+      "name": "O-抵用市场",
+      "count": 10,
+      "ph": 0.2,
+      "special": "MKT"
+    },
+    {
+      "id": "E03",
+      "type": "element",
+      "name": "C",
+      "count": 5,
+      "ph": 0.2,
+      "special": null
+    },
+    {
+      "id": "E04",
+      "type": "element",
+      "name": "C-仅非金属，Fe",
+      "count": 2,
+      "ph": 0.2,
+      "special": "NM:Fe"
+    },
+    {
+      "id": "E05",
+      "type": "element",
+      "name": "C-仅非金属，Al或Mg",
+      "count": 2,
+      "ph": 0.2,
+      "special": "NM:Al,Mg"
+    },
+    {
+      "id": "E06",
+      "type": "element",
+      "name": "C-仅非金属，Ca或Ba",
+      "count": 3,
+      "ph": 0.2,
+      "special": "NM:Ca,Ba"
+    },
+    {
+      "id": "E07",
+      "type": "element",
+      "name": "H",
+      "count": 10,
+      "ph": 0.1,
+      "special": null
+    },
+    {
+      "id": "E08",
+      "type": "element",
+      "name": "H-抵用市场",
+      "count": 7,
+      "ph": 0.1,
+      "special": "MKT"
+    },
+    {
+      "id": "E09",
+      "type": "element",
+      "name": "N",
+      "count": 2,
+      "ph": 0.3,
+      "special": null
+    },
+    {
+      "id": "E10",
+      "type": "element",
+      "name": "N-仅非金属，K",
+      "count": 1,
+      "ph": 0.3,
+      "special": "NM:K"
+    },
+    {
+      "id": "E11",
+      "type": "element",
+      "name": "N-仅非金属，Ca或Ba",
+      "count": 1,
+      "ph": 0.3,
+      "special": "NM:Ca,Ba"
+    },
+    {
+      "id": "E12",
+      "type": "element",
+      "name": "N-仅非金属，Fe",
+      "count": 2,
+      "ph": 0.3,
+      "special": "NM:Fe"
+    },
+    {
+      "id": "E13",
+      "type": "element",
+      "name": "N-抵用市场",
+      "count": 2,
+      "ph": 0.3,
+      "special": "MKT"
+    },
+    {
+      "id": "E14",
+      "type": "element",
+      "name": "S",
+      "count": 3,
+      "ph": 0.3,
+      "special": null
+    },
+    {
+      "id": "E15",
+      "type": "element",
+      "name": "S-仅非金属，K或Li",
+      "count": 2,
+      "ph": 0.3,
+      "special": "NM:K,Li"
+    },
+    {
+      "id": "E16",
+      "type": "element",
+      "name": "S-抵用市场",
+      "count": 2,
+      "ph": 0.3,
+      "special": "MKT"
+    },
+    {
+      "id": "E17",
+      "type": "element",
+      "name": "Cl",
+      "count": 1,
+      "ph": 0.2,
+      "special": null
+    },
+    {
+      "id": "E18",
+      "type": "element",
+      "name": "Cl-仅非金属，Fe",
+      "count": 2,
+      "ph": 0.2,
+      "special": "NM:Fe"
+    },
+    {
+      "id": "E19",
+      "type": "element",
+      "name": "Cl-仅非金属，Ca或Ba",
+      "count": 4,
+      "ph": 0.2,
+      "special": "NM:Ca,Ba"
+    },
+    {
+      "id": "E20",
+      "type": "element",
+      "name": "Cl-抵用市场",
+      "count": 1,
+      "ph": 0.2,
+      "special": "MKT"
+    },
+    {
+      "id": "E21",
+      "type": "element",
+      "name": "Si",
+      "count": 3,
+      "ph": 0.3,
+      "special": null
+    },
+    {
+      "id": "E22",
+      "type": "element",
+      "name": "Fe",
+      "count": 1,
+      "ph": 0.3,
+      "special": null
+    },
+    {
+      "id": "E23",
+      "type": "element",
+      "name": "Fe-仅金属，O",
+      "count": 3,
+      "ph": 0.3,
+      "special": "M:O"
+    },
+    {
+      "id": "E24",
+      "type": "element",
+      "name": "Mg",
+      "count": 1,
+      "ph": 0.4,
+      "special": null
+    },
+    {
+      "id": "E25",
+      "type": "element",
+      "name": "Mg-仅金属，O",
+      "count": 1,
+      "ph": 0.4,
+      "special": "M:O"
+    },
+    {
+      "id": "E26",
+      "type": "element",
+      "name": "Mn",
+      "count": 1,
+      "ph": 0.3,
+      "special": null
+    },
+    {
+      "id": "E27",
+      "type": "element",
+      "name": "Mn-仅金属，O",
+      "count": 1,
+      "ph": 0.3,
+      "special": "M:O"
+    },
+    {
+      "id": "E28",
+      "type": "element",
+      "name": "Ag",
+      "count": 1,
+      "ph": 0.3,
+      "special": null
+    },
+    {
+      "id": "E29",
+      "type": "element",
+      "name": "Ag-仅金属，O",
+      "count": 1,
+      "ph": 0.3,
+      "special": "M:O"
+    },
+    {
+      "id": "E30",
+      "type": "element",
+      "name": "Al",
+      "count": 1,
+      "ph": 0.3,
+      "special": null
+    },
+    {
+      "id": "E31",
+      "type": "element",
+      "name": "Al-仅金属，O",
+      "count": 1,
+      "ph": 0.3,
+      "special": "M:O"
+    },
+    {
+      "id": "E32",
+      "type": "element",
+      "name": "K",
+      "count": 1,
+      "ph": 0.4,
+      "special": null
+    },
+    {
+      "id": "E33",
+      "type": "element",
+      "name": "K-仅金属，H或C",
+      "count": 1,
+      "ph": 0.4,
+      "special": "M:H,C"
+    },
+    {
+      "id": "E34",
+      "type": "element",
+      "name": "K-仅金属，O",
+      "count": 1,
+      "ph": 0.4,
+      "special": "M:O"
+    },
+    {
+      "id": "E35",
+      "type": "element",
+      "name": "Ca",
+      "count": 2,
+      "ph": 0.4,
+      "special": null
+    },
+    {
+      "id": "E36",
+      "type": "element",
+      "name": "Ca-仅金属，H或Cl",
+      "count": 1,
+      "ph": 0.4,
+      "special": "M:H,Cl"
+    },
+    {
+      "id": "E37",
+      "type": "element",
+      "name": "Ca-仅金属，O",
+      "count": 1,
+      "ph": 0.4,
+      "special": "M:O"
+    },
+    {
+      "id": "E38",
+      "type": "element",
+      "name": "I",
+      "count": 2,
+      "ph": 0.4,
+      "special": null
+    },
+    {
+      "id": "E39",
+      "type": "element",
+      "name": "Hg",
+      "count": 1,
+      "ph": 0.3,
+      "special": null
+    },
+    {
+      "id": "E40",
+      "type": "element",
+      "name": "Hg-仅金属，H或C",
+      "count": 1,
+      "ph": 0.3,
+      "special": "M:H,C"
+    },
+    {
+      "id": "E41",
+      "type": "element",
+      "name": "Hg-仅金属，O",
+      "count": 1,
+      "ph": 0.3,
+      "special": "M:O"
+    },
+    {
+      "id": "E42",
+      "type": "element",
+      "name": "P",
+      "count": 3,
+      "ph": 0.5,
+      "special": null
+    },
+    {
+      "id": "E43",
+      "type": "element",
+      "name": "F",
+      "count": 3,
+      "ph": 0.3,
+      "special": null
+    },
+    {
+      "id": "E44",
+      "type": "element",
+      "name": "Br",
+      "count": 3,
+      "ph": 0.3,
+      "special": null
+    },
+    {
+      "id": "E45",
+      "type": "element",
+      "name": "Cu",
+      "count": 1,
+      "ph": 0.4,
+      "special": null
+    },
+    {
+      "id": "E46",
+      "type": "element",
+      "name": "Cu-仅金属，O",
+      "count": 2,
+      "ph": 0.4,
+      "special": "M:O"
+    },
+    {
+      "id": "E47",
+      "type": "element",
+      "name": "Na",
+      "count": 1,
+      "ph": 0.4,
+      "special": null
+    },
+    {
+      "id": "E48",
+      "type": "element",
+      "name": "Na-仅金属，O",
+      "count": 2,
+      "ph": 0.4,
+      "special": "M:O"
+    },
+    {
+      "id": "E49",
+      "type": "element",
+      "name": "Na-仅金属，Si或P",
+      "count": 1,
+      "ph": 0.4,
+      "special": "M:Si,P"
+    },
+    {
+      "id": "E50",
+      "type": "element",
+      "name": "Ba",
+      "count": 5,
+      "ph": 0.3,
+      "special": null
+    },
+    {
+      "id": "E51",
+      "type": "element",
+      "name": "Zn",
+      "count": 1,
+      "ph": 0.4,
+      "special": null
+    },
+    {
+      "id": "E52",
+      "type": "element",
+      "name": "Zn-仅金属，O或H",
+      "count": 1,
+      "ph": 0.4,
+      "special": "M:O,H"
+    },
+    {
+      "id": "SYM+",
+      "type": "symbol",
+      "name": "加号",
+      "count": 15,
+      "symbol": "+"
+    },
+    {
+      "id": "SYM=",
+      "type": "symbol",
+      "name": "等号",
+      "count": 15,
+      "symbol": "="
+    },
+    {
+      "id": "N5",
+      "type": "number",
+      "name": "5",
+      "count": 2,
+      "value": 5
+    },
+    {
+      "id": "N4",
+      "type": "number",
+      "name": "4",
+      "count": 6,
+      "value": 4
+    },
+    {
+      "id": "N4S",
+      "type": "number",
+      "name": "特殊4",
+      "count": 6,
+      "value": 4,
+      "alias": [
+        2,
+        3
+      ]
+    },
+    {
+      "id": "N3",
+      "type": "number",
+      "name": "3",
+      "count": 15,
+      "value": 3
+    },
+    {
+      "id": "N2",
+      "type": "number",
+      "name": "2",
+      "count": 15,
+      "value": 2
+    },
+    {
+      "id": "P01",
+      "type": "penalty",
+      "name": "数字上限-1",
+      "count": 2,
+      "effect": "limit:number",
+      "duration": "permanent"
+    },
+    {
+      "id": "P02",
+      "type": "penalty",
+      "name": "元素上限-1",
+      "count": 2,
+      "effect": "limit:element",
+      "duration": "permanent"
+    },
+    {
+      "id": "P03",
+      "type": "penalty",
+      "name": "降级烧杯",
+      "count": 2,
+      "effect": "beaker:-1",
+      "duration": "permanent"
+    },
+    {
+      "id": "P04",
+      "type": "penalty",
+      "name": "pH×1.5",
+      "count": 2,
+      "effect": "ph:x1.5",
+      "duration": "permanent"
+    },
+    {
+      "id": "P05",
+      "type": "penalty",
+      "name": "不进入市场",
+      "count": 2,
+      "effect": "no-market",
+      "duration": "permanent"
+    },
+    {
+      "id": "P06",
+      "type": "penalty",
+      "name": "数字绝对值+1",
+      "count": 3,
+      "effect": "number:+1",
+      "duration": "permanent"
+    },
+    {
+      "id": "P07",
+      "type": "penalty",
+      "name": "摸两张",
+      "count": 1,
+      "effect": "draw2",
+      "duration": "once"
+    },
+    {
+      "id": "P08",
+      "type": "penalty",
+      "name": "数字加重",
+      "count": 2,
+      "effect": "heavy",
+      "duration": "permanent"
+    },
+    {
+      "id": "P09",
+      "type": "penalty",
+      "name": "只出金属",
+      "count": 2,
+      "effect": "metal-only",
+      "duration": "rounds",
+      "rounds": 3
+    },
+    {
+      "id": "P10",
+      "type": "penalty",
+      "name": "符号上限-1",
+      "count": 2,
+      "effect": "limit:symbol",
+      "duration": "permanent"
+    },
+    {
+      "id": "P11",
+      "type": "penalty",
+      "name": "只出数字",
+      "count": 2,
+      "effect": "number-only",
+      "duration": "rounds",
+      "rounds": 3
+    },
+    {
+      "id": "P12",
+      "type": "penalty",
+      "name": "不摸惩罚",
+      "count": 1,
+      "effect": "no-pink",
+      "duration": "permanent"
+    },
+    {
+      "id": "P13",
+      "type": "penalty",
+      "name": "只摸惩罚",
+      "count": 1,
+      "effect": "pink-only",
+      "duration": "permanent"
+    },
+    {
+      "id": "P14",
+      "type": "penalty",
+      "name": "pH+1.5",
+      "count": 2,
+      "effect": "ph:+1.5",
+      "duration": "permanent"
+    },
+    {
+      "id": "P15",
+      "type": "penalty",
+      "name": "技能CD+三轮",
+      "count": 2,
+      "effect": "skill-cd:+3",
+      "duration": "permanent"
+    }
+  ]
+}

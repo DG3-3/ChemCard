@@ -1,0 +1,124 @@
+import { describe, it, expect } from "vitest";
+import { defToCard } from "../src/cards";
+import { checkPlay, compositionAfter, parseBoard, evaluateBoard, type BoardToken } from "../src/formula";
+import { CompoundIndex, type CompoundIndexData } from "../src/compounds";
+import type { Card } from "../src/types";
+
+const idx = CompoundIndex.fromData({
+  version: 1,
+  generatedAt: "",
+  source: "fixture",
+  stats: { totalEquations: 0, parsedEquations: 0, skippedEquations: 0, uniqueCompounds: 3, buildSeconds: 0 },
+  compounds: [
+    { e: ["Cu", "S"], s: { Cu: 1, S: 1 } },
+    { e: ["Cu", "O", "S"], s: { Cu: 1, O: 4, S: 1 } },
+    { e: ["C", "Cu", "H", "O"], s: { C: 1, Cu: 2, H: 2, O: 5 } },
+  ],
+} as CompoundIndexData);
+
+const ctx = {
+  maxNumber: 5,
+  hasCover: (c: Record<string, number>) => idx.hasCover(c),
+  hasExact: (c: Record<string, number>) => idx.hasExact(c),
+};
+
+function el(sym: string, ph = 0.3, name = sym): Card {
+  return defToCard({ id: `E-${sym}`, type: "element", name, count: 1, ph }, `E-${sym}-1`);
+}
+function num(v: number, alias?: number[]): Card {
+  return defToCard({ id: `N${v}`, type: "number", name: String(v), count: 1, value: v, ...(alias ? { alias } : {}) }, `N${v}-1`);
+}
+function sym(s: "+" | "="): Card {
+  return defToCard({ id: `S${s}`, type: "symbol", name: s, count: 1, symbol: s }, `S${s}-1`);
+}
+function t(card: Card, playerId = 0, value?: number): BoardToken {
+  return { card, playerId, value: value ?? card.value };
+}
+
+describe("化学式解析（FR-3.3.2/3.3.7）", () => {
+  it("Cu₂(OH)₂CO₃ 线性摆放 → O 累计 5（2+3），D-19 默认", () => {
+    const tokens = [t(el("Cu")), t(num(2)), t(el("O")), t(num(2)), t(el("H")), t(num(2)), t(el("C")), t(el("O")), t(num(3))];
+    const parsed = parseBoard(tokens);
+    expect(parsed.current!.composition).toEqual({ Cu: 2, O: 5, H: 2, C: 1 });
+    expect(parsed.reactants).toHaveLength(1);
+  });
+
+  it("无数字的元素下标按 1 计", () => {
+    const tokens = [t(el("Cu")), t(el("S"))];
+    const parsed = parseBoard(tokens);
+    expect(parsed.current!.composition).toEqual({ Cu: 1, S: 1 });
+  });
+
+  it("+ 与 = 切分化合物", () => {
+    const tokens = [t(el("Cu")), t(num(2)), t(el("O")), t(num(2)), t(el("H")), t(num(2)), t(el("C")), t(el("O")), t(num(3)), t(sym("=")), t(el("Cu")), t(num(2)), t(el("O")), t(num(2))];
+    const parsed = parseBoard(tokens);
+    expect(parsed.equalsPlayed).toBe(true);
+    expect(parsed.reactants).toHaveLength(1);
+    expect(parsed.products).toHaveLength(1);
+    expect(parsed.products[0]!.composition).toEqual({ Cu: 2, O: 2 });
+  });
+});
+
+describe("出牌检查（FR-3.3.1/3.3.3/3.3.4）", () => {
+  it("数字必须紧跟元素牌", () => {
+    const r = checkPlay([], { kind: "number", card: num(2), value: 2 }, ctx);
+    expect(r).toEqual({ ok: false, reason: "数字牌必须紧跟在元素牌之后" });
+  });
+
+  it("化学不合法 → 允许落场但标记投票（FR-3.5.1）", () => {
+    // 场上 Cu₂O₂（无法被覆盖）
+    const tokens = [t(el("Cu")), t(num(2)), t(el("O")), t(num(2))];
+    const r = checkPlay(tokens, { kind: "element", card: el("S"), element: "S", ph: 0.3 }, ctx);
+    expect(r.ok).toBe(true);
+    const comp = compositionAfter(tokens, { kind: "element", card: el("S"), element: "S", ph: 0.3 });
+    expect(ctx.hasCover(comp!)).toBe(false);
+  });
+
+  it("合法扩展：CuS → CuSO₄ 过程均可覆盖", () => {
+    // CuS 在场，加入 O 再补数字 4 → CuSO₄
+    const tokens = [t(el("Cu")), t(num(1)), t(el("S"))];
+    const rO = checkPlay(tokens, { kind: "element", card: el("O"), element: "O", ph: 0.2 }, ctx);
+    expect(rO.ok).toBe(true);
+    const compO = compositionAfter(tokens, { kind: "element", card: el("O"), element: "O", ph: 0.2 });
+    expect(ctx.hasCover(compO!)).toBe(true); // CuSO
+    const tokens2 = [...tokens, t(el("O"))];
+    const r4 = checkPlay(tokens2, { kind: "number", card: num(4), value: 4 }, ctx);
+    expect(r4).toEqual({ ok: true });
+    const comp4 = compositionAfter(tokens2, { kind: "number", card: num(4), value: 4 });
+    expect(comp4).toEqual({ Cu: 1, S: 1, O: 4 });
+    expect(ctx.hasCover(comp4!)).toBe(true); // CuSO4
+  });
+
+  it("+ 需当前化合物完整（精确匹配）", () => {
+    const complete = [t(el("Cu")), t(num(1)), t(el("S"))]; // CuS 精确
+    expect(checkPlay(complete, { kind: "symbol", card: sym("+"), symbol: "+" }, ctx).ok).toBe(true);
+    const partial = [t(el("Cu")), t(num(1)), t(el("S")), t(num(1)), t(el("O"))]; // CuSO 非精确
+    const r = checkPlay(partial, { kind: "symbol", card: sym("+"), symbol: "+" }, ctx);
+    expect(r.ok).toBe(false);
+    expect(r.reason).toContain("未完成");
+  });
+
+  it("= 全场唯一", () => {
+    const tokens = [t(el("Cu")), t(num(1)), t(el("S")), t(sym("=")), t(el("Cu")), t(num(1)), t(el("S"))];
+    const r = checkPlay(tokens, { kind: "symbol", card: sym("="), symbol: "=" }, ctx);
+    expect(r.ok).toBe(false);
+    expect(r.reason).toContain("等号全场唯一");
+  });
+
+  it("数字超上限 → 允许落场但投票", () => {
+    const tokens = [t(el("Cu"))];
+    const r = checkPlay(tokens, { kind: "number", card: num(5), value: 5 }, { ...ctx, maxNumber: 4 });
+    expect(r.ok).toBe(true);
+    expect(r.vote).toBe(true);
+  });
+});
+
+describe("evaluateBoard", () => {
+  it("计算 complete / covered", () => {
+    const tokens = [t(el("Cu")), t(num(1)), t(el("S"))];
+    const parsed = parseBoard(tokens);
+    evaluateBoard(parsed, ctx);
+    expect(parsed.reactants[0]!.complete).toBe(true);
+    expect(parsed.reactants[0]!.covered).toBe(true);
+  });
+});
