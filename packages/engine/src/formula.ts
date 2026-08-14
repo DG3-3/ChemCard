@@ -23,6 +23,10 @@ export interface BoardToken {
   playerId: number;
   /** 数字牌实际计入的值（特殊4 可选 2/3；含玩家 number:+1 修正） */
   value: number;
+  /** 限制牌作为替代元素打出时的实际元素（卡面展示用，如 C-仅非金属,Fe 作 Fe） */
+  asElement?: string;
+  /** 技能「pH×10 当数字」：元素牌当作数字打出（卡面展示用） */
+  asNumber?: boolean;
 }
 
 export interface PlayCheck {
@@ -36,6 +40,32 @@ export interface FormulaContext {
   maxNumber: number;
   hasCover: (c: Composition) => boolean;
   hasExact: (c: Composition) => boolean;
+}
+
+/**
+ * 方程式元素种类守恒预判（D-28）：'=' 已出现后，若产物侧包含左侧（反应物侧）没有的
+ * 元素种类，则该方程式**不可能**守恒（产物侧元素种类只会增加、不会减少），
+ * 判系统不合法 → 允许落场并触发全员投票（FR-3.5.1）。
+ * 反例（有救，不判非法）：C + O2 = C —— 产物侧 ⊂ 反应物侧，可继续补 O2 使其守恒。
+ * 例：C = Si → 右侧含 Si 而左侧无 → 不可能守恒 ✓ 拦截。
+ */
+export function equationConservationBroken(tokens: BoardToken[], intent: PlayIntent): boolean {
+  const parsed = parseBoard(tokens);
+  if (!parsed.equalsPlayed) return false;
+  const left = new Set<string>();
+  for (const c of parsed.reactants) {
+    for (const el of Object.keys(c.composition)) left.add(el);
+  }
+  const right = new Set<string>();
+  for (const c of parsed.products) {
+    for (const el of Object.keys(c.composition)) right.add(el);
+  }
+  // '=' 之后打出的元素必然进入产物侧
+  if (intent.kind === "element") right.add(intent.element);
+  for (const el of right) {
+    if (!left.has(el)) return true;
+  }
+  return false;
 }
 
 /** 解析场上牌序 → 结构 */

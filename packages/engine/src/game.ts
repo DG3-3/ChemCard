@@ -17,6 +17,7 @@ import {
   compositionAfter,
   evaluateBoard,
   parseBoard,
+  equationConservationBroken,
   type BoardToken,
   type PlayIntent,
 } from "./formula";
@@ -24,7 +25,9 @@ import { Market } from "./market";
 import { applyPenalty, settlementPh1 } from "./penalty";
 import { Player, type PenaltyInstance } from "./player";
 import { hashSeed, mulberry32, type RNG } from "./rng";
-import { createVote, castVote as castVoteFn, tryResolve, type VoteSession, type Verdict } from "./vote";import type { Card, Composition } from "./types";
+import { createVote, castVote as castVoteFn, tryResolve, type VoteSession, type Verdict } from "./vote";
+import { skillById, isPh10NumberCard, ph10Value, MIXABLE_ELEMENTS, type SkillId } from "./skill";
+import type { Card, Composition } from "./types";
 
 export type GamePhase = "turn-start" | "play" | "settlement" | "vote" | "game-over";
 
@@ -34,6 +37,8 @@ export interface PlayOption {
   element?: string;
   value?: number;
   symbol?: "+" | "=";
+  /** 技能标记（ph10 = pH×10 当数字；mix = O/I/N/K 混用） */
+  skill?: string;
 }
 
 export interface GameMessage {
@@ -47,11 +52,25 @@ export interface GameDeps {
   compoundIndex: CompoundIndex;
 }
 
+export interface Team {
+  id: number;
+  playerIds: number[];
+  ph: number;
+  beakerCapacity: number;
+}
+
+export interface SkillPending {
+  skillId: SkillId;
+  peeked: Card[];
+}
+
 export interface Snapshot {
   phase: GamePhase;
   round: number;
   currentPlayerIdx: number;
   starterIdx: number;
+  teamMode: boolean;
+  teams: Array<{ id: number; playerIds: number[]; ph: number; beakerCapacity: number }>;
   players: Array<{
     id: number;
     name: string;
@@ -61,6 +80,9 @@ export interface Snapshot {
     penalties: PenaltyInstance[];
     borrowedCardId: string | null;
     borrowDeadlineRound: number | null;
+    teamId: number;
+    skillCooldowns: Record<string, number>;
+    skillActive: { ph10?: boolean; mix?: boolean };
   }>;
   market: Array<{ card: Card | null; replacement: Card | null }>;
   board: BoardToken[];
@@ -69,6 +91,10 @@ export interface Snapshot {
   gameOver: { loserId: number; loserName: string } | null;
   deckCounts: Record<string, number>;
   discardCounts: Record<string, number>;
+  skillsEnabled: boolean;
+  skillPending: SkillPending | null;
+  noMarket: { round: number; by: number } | null;
+  noChemistry: { round: number; by: number } | null;
 }
 
 export class Game {
@@ -88,6 +114,14 @@ export class Game {
   messages: GameMessage[] = [];
   voteSeq = 0;
   phaseBeforeVote: GamePhase = "play";
+  /** 组队模式下的队伍（个人模式：每名玩家一队） */
+  readonly teams: Team[] = [];
+  /** 禁市场：轮 + 发动者（本轮其他玩家不能进市场） */
+  noMarket: { round: number; by: number } | null = null;
+  /** 禁化学式：轮 + 发动者（本轮其他玩家不能打元素牌） */
+  noChemistry: { round: number; by: number } | null = null;
+  /** 待处理的两段式技能（看牌类） */
+  skillPending: SkillPending | null = null;
 
   readonly rng: RNG;
 
@@ -126,6 +160,26 @@ export class Game {
       order = config.seatOrder;
     }
     this.players = order.map((seat, i) => new Player(i, names[seat]!, config.beakerCapacity));
+
+    // 组队模式：相邻 teamSize 人一队（FR-3.9.1）；个人模式每人一队（pH 逻辑统一走队杯）
+    if (config.teamMode) {
+      let teamId = 0;
+      for (let i = 0; i < this.players.length; i += config.teamSize) {
+        const playerIds = this.players.slice(i, i + config.teamSize).map((p) => p.id);
+        const team: Team = { id: teamId, playerIds, ph: 0, beakerCapacity: config.beakerCapacity };
+        this.teams.push(team);
+        for (const pid of playerIds) this.players[pid]!.teamId = team.id;
+        teamId++;
+      }
+      for (const p of this.players) p.setTeam(this.teams.find((t) => t.id === p.teamId)!);
+    } else {
+      for (const p of this.players) {
+        const team: Team = { id: p.id, playerIds: [p.id], ph: 0, beakerCapacity: config.beakerCapacity };
+        this.teams.push(team);
+        p.teamId = p.id;
+        p.setTeam(team);
+      }
+    }
 
     this.market = Market.create([]);
   }
@@ -177,6 +231,25 @@ export class Game {
     return this.players[this.currentPlayerIdx]!;
   }
 
+  // ---- 组队（FR-3.9） ----
+  teamOf(p: Player): Team | null {
+    return this.teams.find((t) => t.id === p.teamId) ?? null;
+  }
+  /** 队轮：队内成员已完成回合数的最小值（每队各成员完成一次 → 队轮 +1） */
+  teamRound(p: Player): number {
+    const t = this.teamOf(p);
+    if (!t) return this.round;
+    return Math.min(...t.playerIds.map((id) => this.players[id]!.turnsCompleted));
+  }
+  /** 当前玩家的“轮”基准：组队 = 队轮；个人 = 全局轮（G-04/G-06 按队算轮，FR-3.9.2） */
+  roundOf(p: Player): number {
+    return this.config.teamMode ? this.teamRound(p) : this.round;
+  }
+  /** 队伍名（展示用） */
+  teamName(t: Team): string {
+    return `${t.playerIds.map((id) => this.players[id]!.name).join("、")}（${t.id + 1} 队）`;
+  }
+
   /** tick：处理投票超时（由 UI 定时调用） */
   tick(now = Date.now()): void {
     if (this.phase === "vote" && this.vote) {
@@ -189,7 +262,7 @@ export class Game {
   checkTurnStart(): void {
     if (this.phase !== "turn-start") return;
     const p = this.currentPlayer;
-    if (p.borrowedCard && p.borrowDeadlineRound !== null && this.round > p.borrowDeadlineRound) {
+    if (p.borrowedCard && p.borrowDeadlineRound !== null && this.roundOf(p) > p.borrowDeadlineRound) {
       const borrowed = p.borrowedCard;
       const ph = p.phGain(p.upgradePh(borrowed.ph));
       p.ph += ph;
@@ -230,6 +303,7 @@ export class Game {
     const p = this.currentPlayer;
     if (this.phase !== "turn-start") return false;
     if (p.hasPenalty("no-market")) return false;
+    if (this.noMarketActive(p)) return false; // 技能：本轮其他玩家不能进市场
     if (p.borrowedCard) return false; // 默认：同时至多持有一张借牌
     return this.market.borrowableSlots().length > 0;
   }
@@ -247,7 +321,7 @@ export class Game {
     p.borrowedCard = borrowed;
     p.hand.push(borrowed);
     p.borrowSlotIndex = slotIndex;
-    p.borrowDeadlineRound = this.round + this.config.marketReturnRounds; // G-04 默认：当轮不计
+    p.borrowDeadlineRound = this.roundOf(p) + this.config.marketReturnRounds; // G-04 默认：当轮不计，组队按队轮
     this.msg(`${p.name} 借入市场牌 ${borrowed.name}`, "info");
     this.emit();
     return { ok: true };
@@ -326,6 +400,7 @@ export class Game {
     for (const card of p.hand) {
       if (card.type === "element") {
         if (numberOnly) continue;
+        if (this.noChemistryActive(p)) continue; // 技能：本轮禁止出元素牌
         const candidates: Array<{ element: string; clean: boolean }> = [];
         // 主元素
         {
@@ -340,10 +415,27 @@ export class Game {
             candidates.push({ element: sub, clean: check.ok && !check.vote });
           }
         }
+        // 技能：O/I/N/K 混用（互相替代）
+        if (p.skillActive.mix && card.element && MIXABLE_ELEMENTS.has(card.element)) {
+          for (const sub of MIXABLE_ELEMENTS) {
+            if (sub === card.element) continue;
+            const check = this.playCheckNow({ kind: "element", card, element: sub, ph: card.ph });
+            candidates.push({ element: sub, clean: check.ok && !check.vote });
+          }
+        }
         for (const c of candidates) {
           if (metalOnly && c.element !== card.element && !isMetal(c.element)) continue;
           if (metalOnly && c.element === card.element && !isMetal(card.element)) continue;
-          add({ cardId: card.instanceId, kind: "element", element: c.element }, c.clean);
+          add(
+            { cardId: card.instanceId, kind: "element", element: c.element, skill: p.skillActive.mix && c.element !== card.element ? "mix" : undefined },
+            c.clean,
+          );
+        }
+        // 技能：pH×10 当数字
+        if (p.skillActive.ph10 && isPh10NumberCard(card)) {
+          const v = ph10Value(card);
+          const check = this.playCheckNow({ kind: "number", card, value: v, effectiveValue: p.numberAdjust(v) });
+          add({ cardId: card.instanceId, kind: "number", value: v, skill: "ph10" }, check.ok && !check.vote);
         }
       } else if (card.type === "number") {
         const values: number[] = [card.value];
@@ -366,6 +458,120 @@ export class Game {
     return p.cardsOfType("number").every((c) => c.value >= 4); // D-04：打出前判定
   }
 
+  // ---- 技能（FR-3.8，二期） ----
+  /** 技能「禁市场」对本玩家是否生效（发动者本人不受影响） */
+  noMarketActive(p: Player): boolean {
+    return !!this.noMarket && this.noMarket.round === this.round && this.noMarket.by !== p.id;
+  }
+  /** 技能「禁化学式」对本玩家是否生效（发动者本人不受影响） */
+  noChemistryActive(p: Player): boolean {
+    return !!this.noChemistry && this.noChemistry.round === this.round && this.noChemistry.by !== p.id;
+  }
+  /** 当前玩家能否发动指定技能 */
+  canUseSkill(skillId: SkillId): { ok: boolean; reason?: string } {
+    if (!this.config.skillsEnabled) return { ok: false, reason: "技能系统未开启" };
+    if (this.phase !== "turn-start" && this.phase !== "play") return { ok: false, reason: "当前不能发动技能" };
+    if (this.skillPending) return { ok: false, reason: "请先完成上一步技能操作" };
+    const p = this.currentPlayer;
+    if (p.skillCooldown(skillId) > 0) return { ok: false, reason: `技能冷却中（剩 ${p.skillCooldown(skillId)} 轮）` };
+    return { ok: true };
+  }
+
+  /** 发动技能；peek 类返回 peeked 卡牌列表，随后调用 skillResolve 完成第二段 */
+  useSkill(skillId: SkillId): { ok: boolean; reason?: string; peeked?: Card[] } {
+    const pre = this.canUseSkill(skillId);
+    if (!pre.ok) return pre;
+    const p = this.currentPlayer;
+    const def = skillById(skillId);
+    switch (skillId) {
+      case "peek-reorder": {
+        const peeked: Card[] = [];
+        for (let i = 0; i < 3; i++) {
+          const c = this.decks.element.draw(this.rng);
+          if (!c) break;
+          peeked.push(c);
+        }
+        if (peeked.length === 0) return { ok: false, reason: "元素牌堆已空" };
+        this.skillPending = { skillId, peeked };
+        break;
+      }
+      case "peek-draw": {
+        const c = this.decks.element.draw(this.rng);
+        if (!c) return { ok: false, reason: "元素牌堆已空" };
+        this.skillPending = { skillId, peeked: [c] };
+        break;
+      }
+      case "ph10-number":
+        p.skillActive.ph10 = true;
+        break;
+      case "mix-ink":
+        p.skillActive.mix = true;
+        break;
+      case "no-market":
+        this.noMarket = { round: this.round, by: p.id };
+        this.msg(`${p.name} 发动「禁市场」：本轮其他玩家不能进入市场`, "warning");
+        break;
+      case "no-chemistry":
+        this.noChemistry = { round: this.round, by: p.id };
+        this.msg(`${p.name} 发动「禁化学式」：本轮其他玩家不能打出元素牌`, "warning");
+        break;
+    }
+    this.activateCooldown(p, def.cooldownRounds, skillId);
+    this.msg(`${p.name} 发动技能「${def.name}」`, "info");
+    this.emit();
+    return { ok: true, peeked: this.skillPending?.peeked };
+  }
+
+  /** 完成两段式技能（看牌重排 / 看牌抽弃） */
+  skillResolve(opts: {
+    keepCardId?: string; // peek-reorder：放回顶部的牌
+    draw?: boolean; // peek-draw：抽入手中
+    discard?: boolean; // peek-draw：弃入弃牌堆
+    cancel?: boolean; // 取消（牌放回原位/弃掉）
+  }): { ok: boolean; reason?: string } {
+    if (!this.skillPending) return { ok: false, reason: "没有待处理的技能操作" };
+    const { skillId, peeked } = this.skillPending;
+    if (skillId === "peek-reorder") {
+      if (!opts.cancel && !opts.keepCardId) return { ok: false, reason: "请选择放回顶部的牌" };
+      if (opts.cancel) {
+        for (const c of [...peeked].reverse()) this.decks.element.pile.push(c); // 顶部原样
+      } else {
+        const keep = peeked.find((c) => c.instanceId === opts.keepCardId);
+        if (!keep) return { ok: false, reason: "所选牌不在查看的牌中" };
+        this.decks.element.pile.push(keep); // 顶部
+        for (const c of peeked) {
+          if (c.instanceId !== keep.instanceId) this.decks.element.pile.unshift(c); // 底部
+        }
+      }
+    } else if (skillId === "peek-draw") {
+      const c = peeked[0]!;
+      if (opts.draw) {
+        this.currentPlayer.addCard(c);
+      } else if (opts.discard || opts.cancel) {
+        this.decks.element.addToDiscard(c);
+      } else {
+        return { ok: false, reason: "请选择抽入手中或弃入弃牌堆" };
+      }
+    }
+    this.skillPending = null;
+    this.emit();
+    return { ok: true };
+  }
+
+  /** 发动技能后设置冷却（受「技能CD+三轮」惩罚 +3，FR-3.8.3） */
+  private activateCooldown(p: Player, base: number, skillId: SkillId): void {
+    const extra = p.hasPenalty("skill-cd+3") ? 3 : 0;
+    p.skillCooldowns = { ...p.skillCooldowns, [skillId]: base + extra };
+  }
+
+  private endTurnEffects(p: Player): void {
+    p.skillActive = {}; // 技能激活标记仅本回合有效
+    p.turnsCompleted++; // 完成一个完整回合（组队队轮 / 冷却基准）
+    for (const k of Object.keys(p.skillCooldowns)) {
+      if (p.skillCooldowns[k]! > 0) p.skillCooldowns[k]!--;
+    }
+  }
+
   private restrictedEligible(p: Player, hand: "metal" | "nonmetal"): boolean {
     const kinds = p.cardsOfType("element").map((c) => c.element!); // 打出前整手（含本牌）
     return kinds.length > 0 && kinds.every((e) => (hand === "nonmetal" ? isNonmetal(e) : isMetal(e)));
@@ -384,6 +590,10 @@ export class Game {
     if (comp === null) return { ok: false, reason: "无法解析化合物" };
     const covered = ctx.hasCover(comp);
     if (!covered) return { ok: true, vote: true, reason: "该牌无法凑成真实化合物" };
+    // 方程式元素种类不可能守恒（D-28）→ 允许落场并触发全员投票
+    if (equationConservationBroken(tokens, intent)) {
+      return { ok: true, vote: true, reason: "方程式两侧元素种类不可能守恒" };
+    }
     return { ok: true };
   }
 
@@ -397,14 +607,28 @@ export class Game {
     let intent: PlayIntent;
     if (card.type === "element") {
       const element = opts?.element ?? card.element!;
-      if (element !== card.element) {
-        if (card.special.kind !== "restricted") return { ok: false, reason: "该牌不可替代元素" };
-        if (!card.special.substitute.includes(element)) return { ok: false, reason: "该限制牌不可替代为所选元素" };
-        if (!this.restrictedEligible(p, card.special.hand)) return { ok: false, reason: "手牌不满足该限制牌的打出条件" };
+      if (this.noChemistryActive(p)) return { ok: false, reason: "本轮被「禁化学式」技能禁止出元素牌" };
+      // 技能：pH×10 当数字（本回合元素牌可当数字打出）
+      if (opts?.value !== undefined && p.skillActive.ph10 && isPh10NumberCard(card) && opts.value === ph10Value(card)) {
+        intent = { kind: "number", card, value: opts.value, effectiveValue: p.numberAdjust(opts.value) };
+      } else if (element !== card.element) {
+        const mixAlt =
+          p.skillActive.mix &&
+          MIXABLE_ELEMENTS.has(card.element!) &&
+          MIXABLE_ELEMENTS.has(element);
+        if (!mixAlt) {
+          if (card.special.kind !== "restricted") return { ok: false, reason: "该牌不可替代元素" };
+          if (!card.special.substitute.includes(element)) return { ok: false, reason: "该限制牌不可替代为所选元素" };
+          if (!this.restrictedEligible(p, card.special.hand)) return { ok: false, reason: "手牌不满足该限制牌的打出条件" };
+        }
+        if (p.hasPenalty("metal-only") && !isMetal(element)) return { ok: false, reason: "「只出金属」惩罚生效中" };
+        if (p.hasPenalty("number-only")) return { ok: false, reason: "「只出数字」惩罚生效中" };
+        intent = { kind: "element", card, element, ph: card.ph };
+      } else {
+        if (p.hasPenalty("metal-only") && !isMetal(element)) return { ok: false, reason: "「只出金属」惩罚生效中" };
+        if (p.hasPenalty("number-only")) return { ok: false, reason: "「只出数字」惩罚生效中" };
+        intent = { kind: "element", card, element, ph: card.ph };
       }
-      if (p.hasPenalty("metal-only") && !isMetal(element)) return { ok: false, reason: "「只出金属」惩罚生效中" };
-      if (p.hasPenalty("number-only")) return { ok: false, reason: "「只出数字」惩罚生效中" };
-      intent = { kind: "element", card, element, ph: card.ph };
     } else if (card.type === "number") {
       const value = opts?.value ?? card.value;
       if (value !== card.value) {
@@ -425,7 +649,10 @@ export class Game {
     p.removeCard(card.instanceId);
     this.onBorrowedCardLeft(p, card);
     const value = intent.kind === "number" ? (intent.effectiveValue ?? intent.value) : 0;
-    this.board.push({ card, playerId: p.id, value });
+    const asElement =
+      intent.kind === "element" && intent.element !== card.element ? intent.element : undefined;
+    const asNumber = intent.kind === "number" && card.type === "element";
+    this.board.push({ card, playerId: p.id, value, asElement, asNumber });
     const asText = intent.kind === "element" && intent.element !== card.element ? `（作为${intent.element}）` : "";
     this.msg(`${p.name} 打出 ${card.name}${asText}`, "info");
 
@@ -440,6 +667,7 @@ export class Game {
   }
 
   private afterPlay(): void {
+    this.endTurnEffects(this.currentPlayer); // 完成回合：清技能标记、turnsCompleted++、冷却递减
     // 轮结束条件 B：完整合法方程式（FR-3.2.5）
     if (this.boardCompleteEquation()) {
       this.msg(`${this.currentPlayer.name} 凑成完整方程式，本轮结束`, "info");
@@ -504,6 +732,7 @@ export class Game {
 
     this.checkElimination();
     if (!this.gameOver) {
+      this.endTurnEffects(p); // 结算同样视为完成一个完整回合
       this.tickHolderPenalties(p); // I1：结算同样按持有者回合递减
       this.endRound(this.currentPlayerIdx, "settlement");
     }
@@ -516,7 +745,7 @@ export class Game {
     const pink = this.decks.penalty.draw(this.rng);
     if (!pink) return;
     const rec = applyPenalty(p, pink);
-    if (rec) rec.acquiredRound = this.round; // M2：只标注本次粉牌创建的记录
+    if (rec) rec.acquiredRound = this.roundOf(p); // M2：只标注本次粉牌创建的记录（组队按队轮）
     this.msg(`${p.name} 执行粉牌「${pink.name}」`, "warning");
     // 已确认：「摸两张」= 再摸两张惩罚牌
     if (pink.effect === "draw2") {
@@ -638,10 +867,12 @@ export class Game {
     this.checkTurnStart();
   }
 
-  /** 限期惩罚（只出金属/只出数字等）按持有者完整回合递减（G-06）；当轮新获得的跳过 */
+  /** 限期惩罚（只出金属/只出数字等）按持有者完整回合递减（G-06）；组队按队轮（FR-3.9.2）；当轮新获得的跳过 */
   private tickHolderPenalties(p: Player): void {
+    const base = this.roundOf(p);
     for (const pen of [...p.penalties]) {
-      if (pen.duration === "rounds" && pen.acquiredRound < this.round) {
+      if (pen.duration === "rounds" && pen.acquiredRound < base) {
+        pen.acquiredRound = base; // 记录已递减到的轮基准，防重复递减
         pen.roundsLeft = (pen.roundsLeft ?? 3) - 1;
         if (pen.roundsLeft! <= 0) p.removePenalty(pen.id);
       }
@@ -653,7 +884,17 @@ export class Game {
     evaluateBoard(parsed, this.formulaCtx());
     if (!parsed.equalsPlayed) return false;
     if (parsed.reactants.length === 0 || parsed.products.length === 0) return false;
-    return [...parsed.reactants, ...parsed.products].every((c) => c.complete);
+    if (![...parsed.reactants, ...parsed.products].every((c) => c.complete)) return false;
+    // D-28：完整方程式要求两侧元素种类一致（原子种类守恒，防御性检查）
+    const left = new Set<string>();
+    const right = new Set<string>();
+    for (const c of parsed.reactants) {
+      for (const el of Object.keys(c.composition)) left.add(el);
+    }
+    for (const c of parsed.products) {
+      for (const el of Object.keys(c.composition)) right.add(el);
+    }
+    return [...left].every((el) => right.has(el)) && [...right].every((el) => left.has(el));
   }
 
   /** 结束当前轮（FR-3.2.5）：清场 → 轮次+1 → 确定开局者 */
@@ -664,11 +905,27 @@ export class Game {
     this.starterIdx = (endPlayerIdx + 1) % this.players.length;
     this.currentPlayerIdx = this.starterIdx;
     this.phase = "turn-start";
+    // 技能「禁市场/禁化学式」仅在发动轮生效，轮次+1 后自动失效
+    this.noMarket = null;
+    this.noChemistry = null;
     this.msg(`——— 第 ${this.round} 轮开始（开局者：${this.currentPlayer.name}）———`, "info");
     this.checkTurnStart();
   }
 
-  private checkElimination(): void {
+  checkElimination(): void {
+    if (this.config.teamMode) {
+      // 整队淘汰（FR-3.9.4）：队杯 pH ≥ 容量 → 整队淘汰
+      for (const t of this.teams) {
+        if (t.ph >= t.beakerCapacity) {
+          this.phase = "game-over";
+          this.gameOver = { loserId: t.playerIds[0]!, loserName: this.teamName(t) };
+          this.msg(`游戏结束：${this.teamName(t)} 被淘汰（pH ${t.ph} ≥ 容量 ${t.beakerCapacity}）`, "warning");
+          this.emit();
+          return;
+        }
+      }
+      return;
+    }
     for (const p of this.players) {
       if (p.ph >= p.beakerCapacity) {
         this.phase = "game-over";
@@ -691,6 +948,8 @@ export class Game {
       round: this.round,
       currentPlayerIdx: this.currentPlayerIdx,
       starterIdx: this.starterIdx,
+      teamMode: this.config.teamMode,
+      teams: this.teams.map((t) => ({ ...t, playerIds: [...t.playerIds] })),
       players: this.players.map((p) => ({
         id: p.id,
         name: p.name,
@@ -700,6 +959,9 @@ export class Game {
         penalties: [...p.penalties],
         borrowedCardId: p.borrowedCard?.instanceId ?? null,
         borrowDeadlineRound: p.borrowDeadlineRound,
+        teamId: p.teamId,
+        skillCooldowns: { ...p.skillCooldowns },
+        skillActive: { ...p.skillActive },
       })),
       market: this.market.slots.map((s) => ({ card: s.card, replacement: s.replacement })),
       board: [...this.board],
@@ -718,6 +980,10 @@ export class Game {
         symbol: this.decks.symbol.discardCount,
         penalty: this.decks.penalty.discardCount,
       },
+      skillsEnabled: this.config.skillsEnabled,
+      skillPending: this.skillPending ? { skillId: this.skillPending.skillId, peeked: [...this.skillPending.peeked] } : null,
+      noMarket: this.noMarket,
+      noChemistry: this.noChemistry,
     };
   }
 }

@@ -70,8 +70,15 @@ export interface SaveData {
   /** instanceId → 状态（手牌/牌堆/场上/市场） */
   deckPiles: Record<string, string[]>;
   deckDiscards: Record<string, string[]>;
-  board: Array<{ cardId: string; playerId: number; value: number }>;
+  board: Array<{ cardId: string; playerId: number; value: number; asElement?: string; asNumber?: boolean }>;
   marketSlots: Array<{ cardId: string | null; replacementId: string | null }>;
+  /** 组队模式队伍（队杯 pH/容量；个人模式每玩家一队） */
+  teams: Array<{ id: number; playerIds: number[]; ph: number; beakerCapacity: number }>;
+  /** 技能「禁市场/禁化学式」效果（含轮与发动者） */
+  noMarket: { round: number; by: number } | null;
+  noChemistry: { round: number; by: number } | null;
+  /** 待处理的两段式技能 */
+  skillPending: { skillId: string; peekedCardIds: string[] } | null;
   players: Array<{
     id: number;
     name: string;
@@ -90,6 +97,10 @@ export interface SaveData {
     borrowedCardId: string | null;
     borrowSlotIndex: number | null;
     borrowDeadlineRound: number | null;
+    teamId: number;
+    skillCooldowns: Record<string, number>;
+    skillActive: { ph10?: boolean; mix?: boolean };
+    turnsCompleted: number;
   }>;
   gameOver: { loserId: number; loserName: string } | null;
 }
@@ -138,8 +149,20 @@ export function serializeGame(game: Game): string {
       symbol: game.decks.symbol.discard.map(idOf).filter(Boolean) as string[],
       penalty: game.decks.penalty.discard.map(idOf).filter(Boolean) as string[],
     },
-    board: game.board.map((t) => ({ cardId: t.card.instanceId, playerId: t.playerId, value: t.value })),
+    board: game.board.map((t) => ({
+      cardId: t.card.instanceId,
+      playerId: t.playerId,
+      value: t.value,
+      asElement: t.asElement,
+      asNumber: t.asNumber,
+    })),
     marketSlots: game.market.slots.map((s) => ({ cardId: idOf(s.card), replacementId: idOf(s.replacement) })),
+    teams: game.teams.map((t) => ({ ...t, playerIds: [...t.playerIds] })),
+    noMarket: game.noMarket,
+    noChemistry: game.noChemistry,
+    skillPending: game.skillPending
+      ? { skillId: game.skillPending.skillId, peekedCardIds: game.skillPending.peeked.map(idOf).filter(Boolean) as string[] }
+      : null,
     players: game.players.map((p) => ({
       id: p.id,
       name: p.name,
@@ -150,6 +173,10 @@ export function serializeGame(game: Game): string {
       borrowedCardId: idOf(p.borrowedCard),
       borrowSlotIndex: p.borrowSlotIndex,
       borrowDeadlineRound: p.borrowDeadlineRound,
+      teamId: p.teamId,
+      skillCooldowns: { ...p.skillCooldowns },
+      skillActive: { ...p.skillActive },
+      turnsCompleted: p.turnsCompleted,
     })),
     gameOver: game.gameOver,
   };
@@ -233,22 +260,50 @@ export function deserializeGame(
   game.board = parsed.board
     .map((t) => {
       const card = find(t.cardId);
-      return card ? { card, playerId: t.playerId, value: t.value } : null;
+      return card ? { card, playerId: t.playerId, value: t.value, asElement: t.asElement, asNumber: t.asNumber } : null;
     })
     .filter(Boolean) as Snapshot["board"];
   game.market.slots = parsed.marketSlots.map((s) => ({ card: find(s.cardId), replacement: find(s.replacementId) }));
+
+  // 组队/技能状态恢复（向后兼容：旧档缺字段走默认）
+  if (parsed.teams?.length) {
+    game.teams.length = 0;
+    for (const t of parsed.teams) game.teams.push({ id: t.id, playerIds: [...t.playerIds], ph: t.ph, beakerCapacity: t.beakerCapacity });
+    for (const p of game.players) {
+      const t = game.teams.find((x) => x.id === (p.teamId ?? (parsed.teams.find((y) => y.playerIds.includes(p.id))?.id ?? p.id)));
+      p.setTeam(t ?? game.teams.find((x) => x.playerIds.includes(p.id))!);
+    }
+  } else {
+    // 旧档：按玩家重建队伍（每人一队）
+    game.teams.length = 0;
+    for (const p of game.players) {
+      const t = { id: p.id, playerIds: [p.id], ph: 0, beakerCapacity: p.beakerCapacity };
+      game.teams.push(t);
+      p.setTeam(t);
+    }
+  }
+  game.noMarket = parsed.noMarket ?? null;
+  game.noChemistry = parsed.noChemistry ?? null;
+  if (parsed.skillPending) {
+    const peeked = (parsed.skillPending.peekedCardIds ?? []).map(find).filter(Boolean) as Card[];
+    if (peeked.length) game.skillPending = { skillId: parsed.skillPending.skillId as never, peeked };
+  }
 
   parsed.players.forEach((sp) => {
     const p = game.players[sp.id];
     if (!p) return;
     p.name = sp.name;
-    p.ph = sp.ph;
+    p.ph = sp.ph; // 组队：代理写队杯（teams 已重建）
     p.beakerCapacity = sp.beakerCapacity;
     p.hand = sp.hand.map(find).filter(Boolean) as Card[];
     p.penalties = sp.penalties.map((x) => ({ ...x }));
     p.borrowedCard = find(sp.borrowedCardId);
     p.borrowSlotIndex = sp.borrowSlotIndex;
     p.borrowDeadlineRound = sp.borrowDeadlineRound;
+    p.teamId = sp.teamId ?? (game.config.teamMode ? (game.teams.find((t) => t.playerIds.includes(sp.id))?.id ?? sp.id) : sp.id);
+    p.skillCooldowns = sp.skillCooldowns ? { ...sp.skillCooldowns } : {};
+    p.skillActive = sp.skillActive ? { ...sp.skillActive } : {};
+    p.turnsCompleted = sp.turnsCompleted ?? 0;
   });
 
   if (missing > 0) {

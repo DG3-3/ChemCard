@@ -8,6 +8,8 @@ const props = defineProps<{
   selected?: boolean;
   dimmed?: boolean;
   badge?: string;
+  /** 限制牌作为替代元素打出时的实际元素（卡面显示它，原元素在名字上标注） */
+  asElement?: string;
 }>();
 
 const isElement = computed(() => props.card.type === "element");
@@ -35,16 +37,17 @@ const specialBadge = computed(() => {
   <div class="card" :class="[cls, { selected, dimmed, facedown: faceDown }]">
     <template v-if="!faceDown">
       <div class="top">
-        <span class="name">{{ card.name }}</span>
+        <span class="name" :title="card.name">{{ card.name }}</span>
         <span v-if="isElement && card.ph" class="ph">{{ card.ph }}</span>
       </div>
       <div class="body">
-        <span v-if="isElement" class="big">{{ card.element }}</span>
+        <span v-if="isElement" class="big">{{ asElement ?? card.element }}</span>
         <span v-else-if="isNumber" class="big num">{{ card.value }}</span>
         <span v-else-if="isSymbol" class="big">{{ card.symbol }}</span>
         <span v-else-if="isPenalty" class="pen">{{ card.effect }}</span>
       </div>
       <div class="badges">
+        <span v-if="asElement" class="badge alt">作{{ asElement }}·原{{ card.element }}</span>
         <span v-if="specialBadge" class="badge">{{ specialBadge }}</span>
         <span v-if="card.alias.length" class="badge">≥4 可当{{ card.alias.join("/") }}</span>
         <span v-if="badge" class="badge">{{ badge }}</span>
@@ -139,5 +142,9 @@ const specialBadge = computed(() => {
   padding: 0 3px;
   font-size: 9px;
   color: #dbe7f3;
+}
+.badge.alt {
+  background: #b07a2a;
+  color: #fff6e0;
 }
 </style>

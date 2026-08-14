@@ -13,7 +13,7 @@ const voteTimeoutSec = ref(30);
 
 function onPlayerCount(n: number) {
   cfg.numPlayers = n;
-  while (names.value.length < n) names.value.push(`玩家${n}`);
+  while (names.value.length < n) names.value.push(`玩家${names.value.length + 1}`);
   names.value = names.value.slice(0, n);
 }
 
@@ -45,6 +45,18 @@ function start() {
     </label>
     <label v-if="cfg.voteEnabled">投票时限（秒）
       <input type="number" min="10" max="120" v-model.number="voteTimeoutSec" />
+    </label>
+
+    <label>技能系统（二期，默认关）
+      <input type="checkbox" v-model="cfg.skillsEnabled" />
+    </label>
+
+    <label>队伍模式（相邻 2 人一队、共用一个烧杯）
+      <input type="checkbox" v-model="cfg.teamMode" />
+    </label>
+
+    <label>自动整理手牌
+      <input type="checkbox" v-model="store.sortHand" />
     </label>
 
     <label>座位顺序
