@@ -1,3 +1,5 @@
+import type { SkillId } from "./skill";
+
 /** 对局配置与默认值（SRS 5.4 / FR-3.11） */
 
 export interface GameConfig {
@@ -17,9 +19,15 @@ export interface GameConfig {
   voteTimeoutMs: number;
   /** 市场归还期限轮数（默认 3） */
   marketReturnRounds: number;
-  /** 技能开关（二期，默认关） */
+  /** 技能开关（默认关） */
   skillsEnabled: boolean;
-  /** 队伍模式（二期）：相邻 teamSize 人一队、共用一个烧杯（默认关） */
+  /**
+   * 技能分配（D-32）：skillId → 玩家 id。
+   * 一局中每个技能至多一名玩家可用、每名玩家至多一个技能；未分配技能不可用。
+   * 开启技能且未提供分配时，引擎按座位轮流自动分配。
+   */
+  skillAssignments: Partial<Record<SkillId, number>>;
+  /** 队伍模式：相邻 teamSize 人一队、共用一个烧杯（默认关） */
   teamMode: boolean;
   /** 每队人数（默认 2） */
   teamSize: number;
@@ -38,6 +46,7 @@ export function standardPreset(): GameConfig {
     voteTimeoutMs: 30_000,
     marketReturnRounds: 3,
     skillsEnabled: false,
+    skillAssignments: {},
     teamMode: false,
     teamSize: 2,
   };
@@ -55,5 +64,16 @@ export function validateConfig(cfg: GameConfig): string[] {
   if (cfg.marketReturnRounds < 1) errors.push(`市场归还期限需 ≥1 轮`);
   if (cfg.playerNames.length > cfg.numPlayers) errors.push("玩家名数量超过人数");
   if (cfg.teamSize < 1 || cfg.teamSize > cfg.numPlayers) errors.push(`每队人数需在 1–${cfg.numPlayers}`);
+  // 技能分配（D-32）：目标玩家存在、每技能至多一人、每人至多一个技能
+  const seenSkills = new Set<string>();
+  const seenPlayers = new Set<number>();
+  for (const [skillId, pid] of Object.entries(cfg.skillAssignments ?? {})) {
+    if (pid === undefined) continue;
+    if (pid < 0 || pid >= cfg.numPlayers) errors.push(`技能 ${skillId} 分配给了不存在的玩家 ${pid}`);
+    if (seenSkills.has(skillId)) errors.push(`技能 ${skillId} 被重复分配`);
+    if (seenPlayers.has(pid)) errors.push(`玩家 ${pid} 被分配了多个技能`);
+    seenSkills.add(skillId);
+    seenPlayers.add(pid);
+  }
   return errors;
 }

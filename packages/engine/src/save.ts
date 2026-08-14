@@ -59,6 +59,7 @@ export interface SaveData {
   vote: {
     id: number;
     trigger: "system" | "player";
+    challengerPlayerId: number | null;
     targetPlayerId: number;
     description: string;
     voted: boolean[];
@@ -74,11 +75,12 @@ export interface SaveData {
   marketSlots: Array<{ cardId: string | null; replacementId: string | null }>;
   /** 组队模式队伍（队杯 pH/容量；个人模式每玩家一队） */
   teams: Array<{ id: number; playerIds: number[]; ph: number; beakerCapacity: number }>;
-  /** 技能「禁市场/禁化学式」效果（含轮与发动者） */
-  noMarket: { round: number; by: number } | null;
-  noChemistry: { round: number; by: number } | null;
+  /** 技能「禁市场」效果（目标玩家本轮不能进市场） */
+  noMarket: { round: number; by: number; targetPlayerId: number } | null;
+  /** 技能「禁化学式」效果（目标玩家本轮不可打被禁化学式） */
+  noChemistry: { round: number; by: number; targetPlayerId: number; banned: Record<string, number>; suggestion?: string } | null;
   /** 待处理的两段式技能 */
-  skillPending: { skillId: string; peekedCardIds: string[] } | null;
+  skillPending: { skillId: string; peekedCardIds: string[]; deck?: string; target?: { playerId: number; category: string } } | null;
   players: Array<{
     id: number;
     name: string;
@@ -128,6 +130,7 @@ export function serializeGame(game: Game): string {
       ? {
           id: game.vote.id,
           trigger: game.vote.trigger,
+          challengerPlayerId: game.vote.challengerPlayerId ?? null,
           targetPlayerId: game.vote.targetPlayerId,
           description: game.vote.description,
           voted: [...game.vote.voted],
@@ -161,7 +164,14 @@ export function serializeGame(game: Game): string {
     noMarket: game.noMarket,
     noChemistry: game.noChemistry,
     skillPending: game.skillPending
-      ? { skillId: game.skillPending.skillId, peekedCardIds: game.skillPending.peeked.map(idOf).filter(Boolean) as string[] }
+      ? {
+          skillId: game.skillPending.skillId,
+          peekedCardIds: game.skillPending.peeked.map(idOf).filter(Boolean) as string[],
+          deck: game.skillPending.deck,
+          target: game.skillPending.target
+            ? { playerId: game.skillPending.target.playerId, category: game.skillPending.target.category }
+            : undefined,
+        }
       : null,
     players: game.players.map((p) => ({
       id: p.id,
@@ -245,6 +255,7 @@ export function deserializeGame(
       1,
       parsed.vote.deadline,
       parsed.vote.rollbackCardIds ?? [],
+      parsed.vote.challengerPlayerId ?? null,
     );
     v.voted = [...parsed.vote.voted];
     v.verdicts = [...parsed.vote.verdicts];
@@ -282,11 +293,31 @@ export function deserializeGame(
       p.setTeam(t);
     }
   }
-  game.noMarket = parsed.noMarket ?? null;
-  game.noChemistry = parsed.noChemistry ?? null;
+  // 技能状态恢复（向后兼容：旧档缺字段走默认）
+  game.noMarket = parsed.noMarket
+    ? { round: parsed.noMarket.round, by: parsed.noMarket.by, targetPlayerId: parsed.noMarket.targetPlayerId ?? -1 }
+    : null;
+  game.noChemistry = parsed.noChemistry
+    ? {
+        round: parsed.noChemistry.round,
+        by: parsed.noChemistry.by,
+        targetPlayerId: parsed.noChemistry.targetPlayerId ?? -1,
+        banned: parsed.noChemistry.banned ?? {},
+        suggestion: parsed.noChemistry.suggestion,
+      }
+    : null;
   if (parsed.skillPending) {
     const peeked = (parsed.skillPending.peekedCardIds ?? []).map(find).filter(Boolean) as Card[];
-    if (peeked.length) game.skillPending = { skillId: parsed.skillPending.skillId as never, peeked };
+    if (peeked.length) {
+      game.skillPending = {
+        skillId: parsed.skillPending.skillId as never,
+        peeked,
+        deck: parsed.skillPending.deck as "element" | "number" | "symbol" | undefined,
+        target: parsed.skillPending.target
+          ? { playerId: parsed.skillPending.target.playerId, category: parsed.skillPending.target.category as "element" | "number" }
+          : undefined,
+      };
+    }
   }
 
   parsed.players.forEach((sp) => {

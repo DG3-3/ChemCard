@@ -6,7 +6,8 @@
  * - **数字牌不必紧跟元素**：化合物内数字牌按打出顺序，依次分配给按打出顺序打出的元素
  *   （第 i 张数字牌 → 第 i 个元素；无数字的元素隐含下标 1）。
  *   例：Cu 2 O 5 H 2 C 与 Cu O H C 2 5 2 均解析为 {Cu:2, O:5, H:2, C:1}。
- * - 同一元素在一个化合物中只打一次（D-22）。
+ * - 同一元素在一个化合物中默认只打一次（D-22）；重复打出时**允许冒险落场并触发投票**（issue：#10），
+ *   投票通过后下标按「各次出现累加」解析。
  * - 化合物合法性 = 前缀覆盖（D-11）；符号封口需当前化合物与真实化合物精确匹配（D-10）。
  */
 
@@ -96,10 +97,10 @@ export function parseBoard(tokens: BoardToken[]): ParsedBoard {
   };
 
   const closeCompound = () => {
-    // 未分配到数字的元素 → 隐含下标 1
+    // 未分配到数字的元素 → 隐含下标 1（重复出现时累加）
     if (current) {
       for (const el of pendingElements.slice(numberCount)) {
-        if (current.composition[el] === undefined) current.composition[el] = 1;
+        current.composition[el] = (current.composition[el] ?? 0) + 1;
       }
     }
   };
@@ -117,21 +118,20 @@ export function parseBoard(tokens: BoardToken[]): ParsedBoard {
       }
     } else if (card.type === "element") {
       if (!current) current = startCompound();
-      // D-22：同一元素只打一次
-      if (current.composition[card.element!] !== undefined) {
-        throw new Error("同一元素在一个化合物中只能打一次");
-      }
-      pendingElements.push(card.element!);
+      // 替代元素（限制牌/混用技能）按**打出时的元素**计入化合物（issue：#5 修正：
+      // 手牌被当作不同元素时，场上以替代元素计，避免同元素重复无法识别）
+      const el = token.asElement ?? card.element!;
+      pendingElements.push(el);
       current.cards.push(card);
       current.lastPlayerId = token.playerId;
     } else if (card.type === "number") {
       if (!current) throw new Error("数字牌前无化合物");
-      // D-19：第 numberCount 张数字牌分配给第 numberCount 个元素
+      // D-19：第 numberCount 张数字牌分配给第 numberCount 个元素；重复元素时累加
       if (numberCount >= pendingElements.length) {
         throw new Error("数字牌数量超过该化合物的元素数量");
       }
       const target = pendingElements[numberCount]!;
-      current.composition[target] = token.value;
+      current.composition[target] = (current.composition[target] ?? 0) + token.value;
       numberCount++;
       current.cards.push(card);
       current.lastPlayerId = token.playerId;
@@ -157,11 +157,12 @@ export function evaluateBoard(parsed: ParsedBoard, ctx: FormulaContext): void {
  */
 export function checkPlay(tokens: BoardToken[], intent: PlayIntent, ctx: FormulaContext): PlayCheck {
   if (intent.kind === "element") {
-    // 元素牌：轮首 / 符号之后 / 任意位置均可摆放（结构上无限制），但同元素只打一次
+    // 元素牌：轮首 / 符号之后 / 任意位置均可摆放（结构上无限制）
     const parsed = parseBoard(tokens);
     const cur = parsed.current;
     if (cur && cur.composition[intent.element] !== undefined) {
-      return { ok: false, reason: `元素 ${intent.element} 已在当前化合物中出现过` };
+      // 同元素重复打出（D-22）：允许冒险落场并触发全员投票（issue：#10）
+      return { ok: true, vote: true, reason: `元素 ${intent.element} 已在当前化合物中出现过` };
     }
     return { ok: true };
   }
@@ -195,13 +196,71 @@ export function checkPlay(tokens: BoardToken[], intent: PlayIntent, ctx: Formula
   return { ok: true };
 }
 
+/** 全部化学元素符号（供化学式字符串解析，如「禁化学式」技能输入 CO2） */
+export const ALL_ELEMENTS = new Set([
+  "H", "He", "Li", "Be", "B", "C", "N", "O", "F", "Ne",
+  "Na", "Mg", "Al", "Si", "P", "S", "Cl", "Ar", "K", "Ca",
+  "Sc", "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn",
+  "Ga", "Ge", "As", "Se", "Br", "Kr", "Rb", "Sr", "Y", "Zr",
+  "Nb", "Mo", "Tc", "Ru", "Rh", "Pd", "Ag", "Cd", "In", "Sn",
+  "Sb", "Te", "I", "Xe", "Cs", "Ba", "La", "Ce", "Pr", "Nd",
+  "Pm", "Sm", "Eu", "Gd", "Tb", "Dy", "Ho", "Er", "Tm", "Yb",
+  "Lu", "Hf", "Ta", "W", "Re", "Os", "Ir", "Pt", "Au", "Hg",
+  "Tl", "Pb", "Bi", "Po", "At", "Rn", "Fr", "Ra", "Ac", "Th",
+  "Pa", "U", "Np", "Pu", "Am", "Cm", "Bk", "Cf", "Es", "Fm",
+  "Md", "No", "Lr", "Rf", "Db", "Sg", "Bh", "Hs", "Mt", "Ds",
+  "Rg", "Cn", "Nh", "Fl", "Mc", "Lv", "Ts", "Og",
+]);
+
+/**
+ * 解析化学式字符串（如 "CO2"、"Cu2O"）→ 元素组成；失败返回 null。
+ * 不支持括号/水合物（UI 输入从简，非法输入直接拒绝）。
+ */
+export function parseComposition(formula: string): Composition | null {
+  const s = formula.replace(/\s+/g, "");
+  if (!s) return null;
+  const comp: Composition = {};
+  let i = 0;
+  while (i < s.length) {
+    const ch = s[i]!;
+    if (!/[A-Z]/.test(ch)) return null;
+    let sym = ch;
+    if (i + 1 < s.length && /[a-z]/.test(s[i + 1]!)) {
+      sym += s[i + 1];
+      i++;
+    }
+    if (!ALL_ELEMENTS.has(sym)) return null;
+    let n = 0;
+    while (i + 1 < s.length && /\d/.test(s[i + 1]!)) {
+      n = n * 10 + Number(s[i + 1]);
+      i++;
+    }
+    comp[sym] = (comp[sym] ?? 0) + (n || 1);
+    i++;
+  }
+  return Object.keys(comp).length ? comp : null;
+}
+
+/** 比较两份元素组成是否相等 */
+export function compositionsEqual(a: Composition, b: Composition): boolean {
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+  for (const k of keys) if ((a[k] ?? 0) !== (b[k] ?? 0)) return false;
+  return true;
+}
+
 /** 该牌落场后的化合物组成（用于化学覆盖判定；符号牌返回 null） */
 export function compositionAfter(tokens: BoardToken[], intent: PlayIntent): Composition | null {
   if (intent.kind === "symbol") return null;
   const all: BoardToken[] = [
     ...tokens,
     intent.kind === "element"
-      ? { card: intent.card, playerId: 0, value: 0 }
+      ? {
+          card: intent.card,
+          playerId: 0,
+          value: 0,
+          // 替代元素同样带入组成（与 board token 一致）
+          asElement: intent.element !== intent.card.element ? intent.element : undefined,
+        }
       : { card: intent.card, playerId: 0, value: intent.effectiveValue ?? intent.value },
   ];
   try {

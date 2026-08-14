@@ -2,8 +2,9 @@
  * build-compound-index.ts — 从 data/merged_reactions.csv 生成 data/compounds.index.json
  * 流程：解析每行方程式 → 拆分为化合物 → 解析元素组成 → 去重 → 输出索引
  * 运行：npm run build:data
+ * 注意：generatedAt / buildSeconds 仅在文件首次生成时写入，之后保留旧值 → 重建产物与仓库一致（CI 校验）。
  */
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -177,16 +178,29 @@ const compounds = [...compoundSet.values()].map((m) => {
 });
 
 const elapsed = ((Date.now() - t0) / 1000).toFixed(2);
+// 保留既有 generatedAt / buildSeconds，保证重建产物与仓库一致（issue：#6 CI 数据产物一致性）
+let generatedAt = new Date().toISOString();
+let buildSeconds = Number(elapsed);
+if (existsSync(OUT)) {
+  try {
+    const prev = JSON.parse(readFileSync(OUT, "utf8")) as { generatedAt?: string; stats?: { buildSeconds?: number } };
+    if (prev.generatedAt) generatedAt = prev.generatedAt;
+    if (typeof prev.stats?.buildSeconds === "number") buildSeconds = prev.stats.buildSeconds;
+  } catch {
+    /* 损坏则重新生成 */
+  }
+}
+
 const out = {
   version: 1,
-  generatedAt: new Date().toISOString(),
+  generatedAt,
   source: "merged_reactions.csv",
   stats: {
     totalEquations: parsedEq + skippedEq,
     parsedEquations: parsedEq,
     skippedEquations: skippedEq,
     uniqueCompounds: compounds.length,
-    buildSeconds: Number(elapsed),
+    buildSeconds,
   },
   compounds,
 };

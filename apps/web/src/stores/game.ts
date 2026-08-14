@@ -98,7 +98,7 @@ export const useGameStore = defineStore("game", {
     },
 
     // ---- 操作转发 ----
-    playCard(cardId: string, opts?: { element?: string; value?: number }) {
+    playCard(cardId: string, opts?: { element?: string; value?: number; ph10Skip?: boolean }) {
       return this.run(() => this.game!.playCard(cardId, opts));
     },
     cannotPlay() {
@@ -107,8 +107,8 @@ export const useGameStore = defineStore("game", {
     settle(method: 1 | 2, discardCardId?: string) {
       return this.run(() => this.game!.settle(method, discardCardId));
     },
-    challenge() {
-      return this.run(() => this.game!.challenge());
+    challenge(challengerPlayerId?: number, targetPlayerId?: number) {
+      return this.run(() => this.game!.challenge(challengerPlayerId, targetPlayerId));
     },
     castVote(playerId: number, verdict: Verdict) {
       return this.run(() => this.game!.castVote(playerId, verdict));
@@ -119,10 +119,10 @@ export const useGameStore = defineStore("game", {
     returnBorrow(cardId: string) {
       return this.run(() => this.game!.returnBorrow(cardId));
     },
-    useSkill(skillId: string) {
-      return this.run(() => this.game!.useSkill(skillId as never));
+    useSkill(skillId: string, opts?: { deck?: "element" | "number" | "symbol"; targetPlayerId?: number; category?: "element" | "number"; bannedFormula?: string; suggestion?: string }) {
+      return this.run(() => this.game!.useSkill(skillId as never, opts));
     },
-    skillResolve(opts: { keepCardId?: string; draw?: boolean; discard?: boolean; cancel?: boolean }) {
+    skillResolve(opts: { order?: string[]; take?: string; give?: string; discard?: string; cancel?: boolean }) {
       return this.run(() => this.game!.skillResolve(opts));
     },
     finishTurnStart() {

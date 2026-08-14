@@ -5,7 +5,7 @@
  *   beaker:-1（容量-1，永久）  ph:x1.5（G-01，默认立即乘）  ph:+1.5（立即加）
  *   no-market（禁止进市场，永久）  number:+1（数字+1，永久）  draw2（一次性摸2，G-02）
  *   heavy（数字加重，永久）  metal-only / number-only（3 轮）
- *   no-pink（禁方式二） pink-only（禁方式一）  skill-cd:+3（二期生效）
+ *   no-pink（禁方式二） pink-only（禁方式一）  skill-cd:+3
  */
 
 import type { Card } from "./types";
@@ -37,7 +37,7 @@ export function applyPenalty(player: Player, card: Card): PenaltyInstance | null
       break;
     }
     case "skill-cd:+3":
-      // 二期技能系统生效；本期仅记录
+      // 持续生效：技能冷却轮数 +3（由 game.activateCooldown 读取）
       break;
   }
 

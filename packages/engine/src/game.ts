@@ -26,7 +26,8 @@ import { applyPenalty, settlementPh1 } from "./penalty";
 import { Player, type PenaltyInstance } from "./player";
 import { hashSeed, mulberry32, type RNG } from "./rng";
 import { createVote, castVote as castVoteFn, tryResolve, type VoteSession, type Verdict } from "./vote";
-import { skillById, isPh10NumberCard, ph10Value, MIXABLE_ELEMENTS, type SkillId } from "./skill";
+import { skillById, isPh10NumberCard, isPh10SkipCard, ph10Value, MIXABLE_ELEMENTS, SKILLS, type SkillId } from "./skill";
+import { compositionsEqual, parseComposition } from "./formula";
 import type { Card, Composition } from "./types";
 
 export type GamePhase = "turn-start" | "play" | "settlement" | "vote" | "game-over";
@@ -62,6 +63,10 @@ export interface Team {
 export interface SkillPending {
   skillId: SkillId;
   peeked: Card[];
+  /** peek-reorder：被查看的牌堆类型（任意牌堆顶 3 张） */
+  deck?: "element" | "number" | "symbol";
+  /** peek-draw：目标玩家与查看类别（3 张元素 / 2 张数字） */
+  target?: { playerId: number; category: "element" | "number" };
 }
 
 export interface Snapshot {
@@ -93,8 +98,8 @@ export interface Snapshot {
   discardCounts: Record<string, number>;
   skillsEnabled: boolean;
   skillPending: SkillPending | null;
-  noMarket: { round: number; by: number } | null;
-  noChemistry: { round: number; by: number } | null;
+  noMarket: { round: number; by: number; targetPlayerId: number } | null;
+  noChemistry: { round: number; by: number; targetPlayerId: number; banned: Composition; suggestion?: string } | null;
 }
 
 export class Game {
@@ -116,10 +121,10 @@ export class Game {
   phaseBeforeVote: GamePhase = "play";
   /** 组队模式下的队伍（个人模式：每名玩家一队） */
   readonly teams: Team[] = [];
-  /** 禁市场：轮 + 发动者（本轮其他玩家不能进市场） */
-  noMarket: { round: number; by: number } | null = null;
-  /** 禁化学式：轮 + 发动者（本轮其他玩家不能打元素牌） */
-  noChemistry: { round: number; by: number } | null = null;
+  /** 禁市场：轮 + 发动者 + 目标玩家（目标本轮不能进市场，issue：#2-5） */
+  noMarket: { round: number; by: number; targetPlayerId: number } | null = null;
+  /** 禁化学式：轮 + 发动者 + 目标玩家 + 被禁化学式（目标本轮不可打该化学式，issue：#2-6） */
+  noChemistry: { round: number; by: number; targetPlayerId: number; banned: Composition; suggestion?: string } | null = null;
   /** 待处理的两段式技能（看牌类） */
   skillPending: SkillPending | null = null;
 
@@ -182,6 +187,27 @@ export class Game {
     }
 
     this.market = Market.create([]);
+
+    // 技能分配（D-32 / issue：#4）：每个技能至多一人、每人至多一个技能；
+    // 开启技能且未提供分配时，按座位轮流自动分配（未分配的技能不可用）。
+    if (this.config.skillsEnabled) {
+      const assignments: Partial<Record<SkillId, number>> = { ...(this.config.skillAssignments ?? {}) };
+      const usedSkills = new Set(Object.keys(assignments));
+      const usedPlayers = new Set(Object.values(assignments).filter((v): v is number => v !== undefined));
+      let skillIdx = 0;
+      for (const p of this.players) {
+        if (usedPlayers.has(p.id)) continue;
+        while (skillIdx < SKILLS.length && usedSkills.has(SKILLS[skillIdx]!.id)) skillIdx++;
+        if (skillIdx >= SKILLS.length) break;
+        assignments[SKILLS[skillIdx]!.id] = p.id;
+        usedSkills.add(SKILLS[skillIdx]!.id);
+        usedPlayers.add(p.id);
+        skillIdx++;
+      }
+      this.config.skillAssignments = assignments;
+    } else {
+      this.config.skillAssignments = this.config.skillAssignments ?? {};
+    }
   }
 
   // ---- 事件 ----
@@ -303,7 +329,7 @@ export class Game {
     const p = this.currentPlayer;
     if (this.phase !== "turn-start") return false;
     if (p.hasPenalty("no-market")) return false;
-    if (this.noMarketActive(p)) return false; // 技能：本轮其他玩家不能进市场
+    if (this.noMarketActive(p)) return false; // 技能：目标玩家本轮不能进市场
     if (p.borrowedCard) return false; // 默认：同时至多持有一张借牌
     return this.market.borrowableSlots().length > 0;
   }
@@ -317,7 +343,13 @@ export class Game {
       p.addCard(card);
       return { ok: false, reason: "只能用手牌中的元素/数字/符号牌作抵押" };
     }
-    const borrowed = this.market.borrow(slotIndex, card);
+    const slot = this.market.slots[slotIndex];
+    const borrowed = slot?.card;
+    if (!borrowed || slot.replacement) {
+      p.addCard(card);
+      return { ok: false, reason: "该市场槽位不可借" };
+    }
+    this.market.borrow(slotIndex, card);
     p.borrowedCard = borrowed;
     p.hand.push(borrowed);
     p.borrowSlotIndex = slotIndex;
@@ -388,7 +420,7 @@ export class Game {
     const options: Array<PlayOption & { clean: boolean }> = [];
     const seen = new Set<string>();
     const add = (o: PlayOption, clean: boolean) => {
-      const key = `${o.cardId}|${o.kind}|${o.element ?? ""}|${o.value ?? ""}|${o.symbol ?? ""}`;
+      const key = `${o.cardId}|${o.kind}|${o.element ?? ""}|${o.value ?? ""}|${o.symbol ?? ""}|${o.skill ?? ""}`;
       if (seen.has(key)) return;
       seen.add(key);
       options.push({ ...o, clean });
@@ -400,7 +432,6 @@ export class Game {
     for (const card of p.hand) {
       if (card.type === "element") {
         if (numberOnly) continue;
-        if (this.noChemistryActive(p)) continue; // 技能：本轮禁止出元素牌
         const candidates: Array<{ element: string; clean: boolean }> = [];
         // 主元素
         {
@@ -437,6 +468,10 @@ export class Game {
           const check = this.playCheckNow({ kind: "number", card, value: v, effectiveValue: p.numberAdjust(v) });
           add({ cardId: card.instanceId, kind: "number", value: v, skill: "ph10" }, check.ok && !check.vote);
         }
+        // 技能：pH×10 当数字 —— 选择 H（pH=0.1）视为跳过本回合出牌
+        if (p.skillActive.ph10 && isPh10SkipCard(card)) {
+          add({ cardId: card.instanceId, kind: "element", element: card.element!, skill: "ph10-skip" }, true);
+        }
       } else if (card.type === "number") {
         const values: number[] = [card.value];
         if (card.alias.length && this.special4Eligible(p)) values.push(...card.alias);
@@ -458,47 +493,81 @@ export class Game {
     return p.cardsOfType("number").every((c) => c.value >= 4); // D-04：打出前判定
   }
 
-  // ---- 技能（FR-3.8，二期） ----
-  /** 技能「禁市场」对本玩家是否生效（发动者本人不受影响） */
+  // ---- 技能（FR-3.8） ----
+  /** 技能「禁市场」对本玩家是否生效（仅目标玩家，发动者不受影响） */
   noMarketActive(p: Player): boolean {
-    return !!this.noMarket && this.noMarket.round === this.round && this.noMarket.by !== p.id;
+    return !!this.noMarket && this.noMarket.round === this.round && this.noMarket.targetPlayerId === p.id;
   }
-  /** 技能「禁化学式」对本玩家是否生效（发动者本人不受影响） */
+  /** 技能「禁化学式」对本玩家是否生效（仅目标玩家） */
   noChemistryActive(p: Player): boolean {
-    return !!this.noChemistry && this.noChemistry.round === this.round && this.noChemistry.by !== p.id;
+    return !!this.noChemistry && this.noChemistry.round === this.round && this.noChemistry.targetPlayerId === p.id;
   }
-  /** 当前玩家能否发动指定技能 */
+  /** 被禁化学式是否命中当前化合物的组成（目标玩家不可打被禁化学式） */
+  private noChemistryBlocksPlay(p: Player, comp: Composition): boolean {
+    const nc = this.noChemistry;
+    if (!nc || nc.round !== this.round) return false;
+    if (nc.targetPlayerId !== p.id) return false;
+    return compositionsEqual(comp, nc.banned);
+  }
+  /** 当前玩家能否发动指定技能（含独占分配检查，D-32） */
   canUseSkill(skillId: SkillId): { ok: boolean; reason?: string } {
     if (!this.config.skillsEnabled) return { ok: false, reason: "技能系统未开启" };
     if (this.phase !== "turn-start" && this.phase !== "play") return { ok: false, reason: "当前不能发动技能" };
     if (this.skillPending) return { ok: false, reason: "请先完成上一步技能操作" };
     const p = this.currentPlayer;
+    const assignedTo = this.config.skillAssignments?.[skillId];
+    if (assignedTo === undefined) return { ok: false, reason: "该技能本局未分配，不可使用" };
+    if (assignedTo !== p.id) return { ok: false, reason: "该技能已分配给其他玩家" };
     if (p.skillCooldown(skillId) > 0) return { ok: false, reason: `技能冷却中（剩 ${p.skillCooldown(skillId)} 轮）` };
     return { ok: true };
   }
 
   /** 发动技能；peek 类返回 peeked 卡牌列表，随后调用 skillResolve 完成第二段 */
-  useSkill(skillId: SkillId): { ok: boolean; reason?: string; peeked?: Card[] } {
+  useSkill(
+    skillId: SkillId,
+    opts?: {
+      deck?: "element" | "number" | "symbol"; // peek-reorder：任意牌堆
+      targetPlayerId?: number; // peek-draw / no-market / no-chemistry：目标玩家
+      category?: "element" | "number"; // peek-draw：查看 3 张元素 / 2 张数字
+      bannedFormula?: string; // no-chemistry：被禁化学式（如 CO2）
+      suggestion?: string; // no-chemistry：替代方案（建议性质）
+    },
+  ): { ok: boolean; reason?: string; peeked?: Card[] } {
     const pre = this.canUseSkill(skillId);
     if (!pre.ok) return pre;
     const p = this.currentPlayer;
     const def = skillById(skillId);
+    const validPlayer = (id: number | undefined, allowSelf = false): id is number =>
+      id !== undefined && id >= 0 && id < this.players.length && (allowSelf || id !== p.id);
     switch (skillId) {
       case "peek-reorder": {
+        // issue：#2-1 查看任意牌堆顶 3 张
+        const deckType = opts?.deck ?? "element";
+        if (deckType !== "element" && deckType !== "number" && deckType !== "symbol") {
+          return { ok: false, reason: "无效的牌堆类型" };
+        }
+        const deck = this.decks[deckType];
         const peeked: Card[] = [];
         for (let i = 0; i < 3; i++) {
-          const c = this.decks.element.draw(this.rng);
+          const c = deck.draw(this.rng);
           if (!c) break;
           peeked.push(c);
         }
-        if (peeked.length === 0) return { ok: false, reason: "元素牌堆已空" };
-        this.skillPending = { skillId, peeked };
+        if (peeked.length === 0) return { ok: false, reason: `${deckType} 牌堆已空` };
+        this.skillPending = { skillId, peeked, deck: deckType };
         break;
       }
       case "peek-draw": {
-        const c = this.decks.element.draw(this.rng);
-        if (!c) return { ok: false, reason: "元素牌堆已空" };
-        this.skillPending = { skillId, peeked: [c] };
+        // issue：#2-3 指定一人查看其 3 张元素 / 2 张数字
+        if (!validPlayer(opts?.targetPlayerId, true)) return { ok: false, reason: "请选择目标玩家" };
+        const category = opts?.category ?? "element";
+        if (category !== "element" && category !== "number") return { ok: false, reason: "无效的查看类别" };
+        const target = this.players[opts.targetPlayerId!]!;
+        const peeked = target.cardsOfType(category).slice(0, category === "element" ? 3 : 2);
+        if (peeked.length === 0) {
+          return { ok: false, reason: `${target.name} 没有可查看的${category === "element" ? "元素" : "数字"}牌` };
+        }
+        this.skillPending = { skillId, peeked, target: { playerId: target.id, category } };
         break;
       }
       case "ph10-number":
@@ -507,14 +576,31 @@ export class Game {
       case "mix-ink":
         p.skillActive.mix = true;
         break;
-      case "no-market":
-        this.noMarket = { round: this.round, by: p.id };
-        this.msg(`${p.name} 发动「禁市场」：本轮其他玩家不能进入市场`, "warning");
+      case "no-market": {
+        // issue：#2-5 禁止某人进入市场一轮
+        if (!validPlayer(opts?.targetPlayerId)) return { ok: false, reason: "请选择其他玩家作为目标" };
+        this.noMarket = { round: this.round, by: p.id, targetPlayerId: opts.targetPlayerId! };
+        this.msg(`${p.name} 发动「禁市场」：${this.players[opts.targetPlayerId!]!.name} 本轮不能进入市场`, "warning");
         break;
-      case "no-chemistry":
-        this.noChemistry = { round: this.round, by: p.id };
-        this.msg(`${p.name} 发动「禁化学式」：本轮其他玩家不能打出元素牌`, "warning");
+      }
+      case "no-chemistry": {
+        // issue：#2-6 禁止某人打出某一化学式，并给出替代方案（建议性质）
+        if (!validPlayer(opts?.targetPlayerId)) return { ok: false, reason: "请选择其他玩家作为目标" };
+        const formula = (opts?.bannedFormula ?? "").trim();
+        const comp = parseComposition(formula);
+        if (!comp || !this.deps.compoundIndex.hasExact(comp)) {
+          return { ok: false, reason: "被禁化学式不合法（需为真实化合物，如 CO2）" };
+        }
+        this.noChemistry = {
+          round: this.round,
+          by: p.id,
+          targetPlayerId: opts.targetPlayerId!,
+          banned: comp,
+          suggestion: opts?.suggestion?.trim() || undefined,
+        };
+        this.msg(`${p.name} 发动「禁化学式」：${this.players[opts.targetPlayerId!]!.name} 本轮不能打出 ${formula}`, "warning");
         break;
+      }
     }
     this.activateCooldown(p, def.cooldownRounds, skillId);
     this.msg(`${p.name} 发动技能「${def.name}」`, "info");
@@ -524,33 +610,71 @@ export class Game {
 
   /** 完成两段式技能（看牌重排 / 看牌抽弃） */
   skillResolve(opts: {
-    keepCardId?: string; // peek-reorder：放回顶部的牌
-    draw?: boolean; // peek-draw：抽入手中
-    discard?: boolean; // peek-draw：弃入弃牌堆
-    cancel?: boolean; // 取消（牌放回原位/弃掉）
+    // peek-reorder：任意顺序（数组第 0 项 = 放回顶部的牌）
+    order?: string[];
+    // peek-draw：拿走一张（take）并给出同类牌（give）；或弃一张（discard）
+    take?: string;
+    give?: string;
+    discard?: string;
+    cancel?: boolean; // 取消（peek-reorder 原样放回；peek-draw 不动目标手牌）
   }): { ok: boolean; reason?: string } {
     if (!this.skillPending) return { ok: false, reason: "没有待处理的技能操作" };
     const { skillId, peeked } = this.skillPending;
     if (skillId === "peek-reorder") {
-      if (!opts.cancel && !opts.keepCardId) return { ok: false, reason: "请选择放回顶部的牌" };
+      const deckType = this.skillPending.deck ?? "element";
+      const deck = this.decks[deckType];
       if (opts.cancel) {
-        for (const c of [...peeked].reverse()) this.decks.element.pile.push(c); // 顶部原样
-      } else {
-        const keep = peeked.find((c) => c.instanceId === opts.keepCardId);
-        if (!keep) return { ok: false, reason: "所选牌不在查看的牌中" };
-        this.decks.element.pile.push(keep); // 顶部
-        for (const c of peeked) {
-          if (c.instanceId !== keep.instanceId) this.decks.element.pile.unshift(c); // 底部
+        for (const c of [...peeked].reverse()) deck.pile.push(c); // 顶部原样
+      } else if (opts.order) {
+        if (
+          opts.order.length !== peeked.length ||
+          new Set(opts.order).size !== peeked.length ||
+          !opts.order.every((id) => peeked.some((c) => c.instanceId === id))
+        ) {
+          return { ok: false, reason: "顺序无效：必须恰好是查看的牌" };
         }
+        for (const id of [...opts.order].reverse()) {
+          const c = peeked.find((x) => x.instanceId === id)!;
+          deck.pile.push(c); // 依次入堆，最后一张在顶部
+        }
+      } else {
+        return { ok: false, reason: "请选择牌的顺序" };
       }
     } else if (skillId === "peek-draw") {
-      const c = peeked[0]!;
-      if (opts.draw) {
-        this.currentPlayer.addCard(c);
-      } else if (opts.discard || opts.cancel) {
-        this.decks.element.addToDiscard(c);
+      const target = this.players[this.skillPending.target?.playerId ?? this.currentPlayerIdx]!;
+      const category = this.skillPending.target?.category ?? "element";
+      const takeCard = opts.take ? peeked.find((c) => c.instanceId === opts.take) : undefined;
+      if (opts.cancel) {
+        // 不动目标手牌（查看即止）
+      } else if (opts.take && takeCard) {
+        // 抽取一张给自己并给其一张同类牌
+        if (!opts.give) return { ok: false, reason: "请选择要给出的同类牌" };
+        const giveCard = this.currentPlayer.removeCard(opts.give);
+        if (!giveCard) return { ok: false, reason: "手牌中没有要给出的牌" };
+        if (giveCard.type !== category) {
+          this.currentPlayer.addCard(giveCard);
+          return { ok: false, reason: `需给出与所取牌同类的${category === "element" ? "元素" : "数字"}牌` };
+        }
+        if (target.removeCard(takeCard.instanceId)) {
+          this.currentPlayer.addCard(takeCard);
+          target.addCard(giveCard);
+          this.msg(`${this.currentPlayer.name} 用「看牌抽/弃」取走 ${target.name} 的 ${takeCard.name}，并给出 ${giveCard.name}`, "warning");
+        } else {
+          this.currentPlayer.addCard(giveCard);
+          return { ok: false, reason: "目标手牌已变化，请重试" };
+        }
+      } else if (opts.discard) {
+        const dc = peeked.find((c) => c.instanceId === opts.discard);
+        if (!dc) return { ok: false, reason: "所选牌不在查看的牌中" };
+        if (target.removeCard(dc.instanceId)) {
+          this.discardCard(dc);
+          this.onBorrowedCardLeft(target, dc);
+          this.msg(`${this.currentPlayer.name} 用「看牌抽/弃」弃掉 ${target.name} 的 ${dc.name}`, "warning");
+        } else {
+          return { ok: false, reason: "目标手牌已变化，请重试" };
+        }
       } else {
-        return { ok: false, reason: "请选择抽入手中或弃入弃牌堆" };
+        return { ok: false, reason: "请选择拿走或弃掉一张牌" };
       }
     }
     this.skillPending = null;
@@ -588,6 +712,10 @@ export class Game {
     // 化学覆盖判定（FR-3.5.1）：无法凑成真实化合物 → 允许落场并触发全员投票
     const comp = compositionAfter(tokens, intent);
     if (comp === null) return { ok: false, reason: "无法解析化合物" };
+    // 技能「禁化学式」（issue：#2-6）：目标玩家不可打出被禁化学式
+    if (this.noChemistryBlocksPlay(this.currentPlayer, comp)) {
+      return { ok: false, reason: "该化学式被「禁化学式」技能禁止" };
+    }
     const covered = ctx.hasCover(comp);
     if (!covered) return { ok: true, vote: true, reason: "该牌无法凑成真实化合物" };
     // 方程式元素种类不可能守恒（D-28）→ 允许落场并触发全员投票
@@ -598,17 +726,34 @@ export class Game {
   }
 
   /** 出牌（结构合法即接受；化学不合法触发系统投票 FR-3.5.1） */
-  playCard(cardId: string, opts?: { element?: string; value?: number }): { ok: boolean; reason?: string } {
+  playCard(
+    cardId: string,
+    opts?: { element?: string; value?: number; ph10Skip?: boolean },
+  ): { ok: boolean; reason?: string } {
     if (this.phase !== "play") return { ok: false, reason: "当前不能出牌" };
     const p = this.currentPlayer;
     const card = p.hand.find((c) => c.instanceId === cardId);
     if (!card) return { ok: false, reason: "手牌中没有该牌" };
 
+    // 技能 pH×10 当数字：选择 H（pH=0.1）视为跳过本回合出牌（issue：#2-2）
+    // 该技能相当于用元素牌代替数字牌打出，元素牌必须打出 → H 弃入弃牌堆。
+    if (opts?.ph10Skip) {
+      if (!p.skillActive.ph10 || !isPh10SkipCard(card)) {
+        return { ok: false, reason: "当前不能以 H 触发跳过出牌" };
+      }
+      p.removeCard(card.instanceId);
+      this.discardCard(card);
+      this.onBorrowedCardLeft(p, card);
+      this.msg(`${p.name} 发动技能跳过本回合出牌（H 弃入弃牌堆）`, "warning");
+      this.afterPlay();
+      this.emit();
+      return { ok: true };
+    }
+
     let intent: PlayIntent;
     if (card.type === "element") {
       const element = opts?.element ?? card.element!;
-      if (this.noChemistryActive(p)) return { ok: false, reason: "本轮被「禁化学式」技能禁止出元素牌" };
-      // 技能：pH×10 当数字（本回合元素牌可当数字打出）
+      // 技能：pH×10 当数字（本回合非 H 元素牌可当数字打出）
       if (opts?.value !== undefined && p.skillActive.ph10 && isPh10NumberCard(card) && opts.value === ph10Value(card)) {
         intent = { kind: "number", card, value: opts.value, effectiveValue: p.numberAdjust(opts.value) };
       } else if (element !== card.element) {
@@ -755,7 +900,13 @@ export class Game {
   }
 
   // ---- 投票（FR-3.5） ----
-  startVote(trigger: "system" | "player", targetPlayerId: number, description: string, rollbackCardIds: string[] = []): void {
+  startVote(
+    trigger: "system" | "player",
+    targetPlayerId: number,
+    description: string,
+    rollbackCardIds: string[] = [],
+    challengerPlayerId: number | null = null,
+  ): void {
     this.phaseBeforeVote = this.phase;
     this.voteSeq++;
     this.phase = "vote";
@@ -768,18 +919,29 @@ export class Game {
       this.config.voteTimeoutMs,
       Date.now(),
       rollbackCardIds,
+      challengerPlayerId,
     );
-    this.msg(`发起投票：${description}（被质疑者：${this.players[targetPlayerId]?.name}）`, "warning");
+    const who = challengerPlayerId !== null ? `（质疑者：${this.players[challengerPlayerId]?.name}）` : "";
+    this.msg(`发起投票：${description}${who}（被质疑者：${this.players[targetPlayerId]?.name}）`, "warning");
   }
 
-  challenge(): { ok: boolean; reason?: string } {
+  /**
+   * 主动质疑（issue：#9）：可在任意玩家回合发动；质疑者与被质疑者均可选择。
+   * @param challengerPlayerId 质疑发起者（默认当前玩家）
+   * @param targetPlayerId 被质疑者（默认最近出牌玩家）
+   */
+  challenge(challengerPlayerId?: number, targetPlayerId?: number): { ok: boolean; reason?: string } {
     if (this.phase === "vote" || this.phase === "game-over") return { ok: false, reason: "当前不能质疑" };
     if (this.phase !== "turn-start" && this.phase !== "play") return { ok: false, reason: "当前不能质疑" };
     if (this.board.length === 0) return { ok: false, reason: "场上没有可质疑的化学式" };
     if (!this.config.voteEnabled) return { ok: false, reason: "投票已关闭" };
+    const challenger = challengerPlayerId ?? this.currentPlayerIdx;
+    if (challenger < 0 || challenger >= this.players.length) return { ok: false, reason: "无效的质疑者" };
     const last = this.board[this.board.length - 1];
-    const target = last ? last.playerId : this.currentPlayerIdx;
-    this.startVote("player", target, "玩家对当前化学式合理性提出质疑");
+    const target = targetPlayerId ?? (last ? last.playerId : this.currentPlayerIdx);
+    if (target < 0 || target >= this.players.length) return { ok: false, reason: "无效的被质疑者" };
+    if (challenger === target) return { ok: false, reason: "质疑者不能质疑自己" };
+    this.startVote("player", target, `${this.players[challenger]!.name} 对当前化学式合理性提出质疑`, [], challenger);
     this.emit();
     return { ok: true };
   }
@@ -807,7 +969,8 @@ export class Game {
         this.phase = this.phaseBeforeVote === "settlement" ? "play" : this.phaseBeforeVote;
       }
     } else {
-      // 判不合理（FR-3.5.4）：回滚被质疑的出牌 + 被质疑者强制结算方式二
+      // 判不合理（FR-3.5.4 + issue：#7/#8）：回滚被质疑的出牌 + 被质疑者强制结算方式二（吃粉牌）
+      // → 清空界面进入新的方程式，下一位玩家开始（本轮结束）。
       this.msg(`投票结果：不合理 —— ${target.name} 执行结算方式二（吃粉牌）`, "warning");
       for (const cid of session.rollbackCardIds) {
         const idx = this.board.findIndex((t) => t.card.instanceId === cid);
@@ -829,8 +992,10 @@ export class Game {
       this.applyPink(target);
       this.checkElimination();
       if (this.gameOver) return;
-      // 系统投票：被质疑者继续完成回合（出牌阶段）；玩家质疑：回到质疑前阶段
-      this.phase = session.trigger === "system" ? "play" : this.phaseBeforeVote === "settlement" ? "play" : this.phaseBeforeVote;
+      // 吃完惩罚 → 清场进入新的方程式 → 下一位玩家开始（issue：#7/#8）
+      this.endTurnEffects(target);
+      this.tickHolderPenalties(target);
+      this.endRound(target.id, "vote");
     }
     this.emit();
   }
@@ -898,7 +1063,7 @@ export class Game {
   }
 
   /** 结束当前轮（FR-3.2.5）：清场 → 轮次+1 → 确定开局者 */
-  private endRound(endPlayerIdx: number, _by: "complete" | "settlement"): void {
+  private endRound(endPlayerIdx: number, _by: "complete" | "settlement" | "vote"): void {
     for (const t of this.board) this.discardCard(t.card);
     this.board = [];
     this.round++;

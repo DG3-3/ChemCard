@@ -5,6 +5,7 @@ import CardView from "./CardView.vue";
 import VoteModal from "./VoteModal.vue";
 import SettlementModal from "./SettlementModal.vue";
 import SkillModal from "./SkillModal.vue";
+import ChallengeModal from "./ChallengeModal.vue";
 import { SKILLS, type SkillId } from "@chemcard/engine";
 import type { Card, PlayOption, Compound, Team } from "@chemcard/engine";
 
@@ -49,7 +50,7 @@ const currentHand = computed<Card[]>(() => {
 
 const optionsForSelected = computed<PlayOption[]>(() => {
   if (!selectedCard.value) return [];
-  return plays.value.filter((p) => p.cardId === selectedCard.value!.instanceId);
+  return plays.value.filter((p) => p.cardId === selectedCard.value!.instanceId && p.skill !== "ph10-skip");
 });
 const riskyForSelected = computed<PlayOption[]>(() => {
   if (!selectedCard.value) return [];
@@ -65,6 +66,10 @@ function selectCard(card: Card) {
 }
 
 function doPlay(opt: PlayOption) {
+  if (opt.skill === "ph10-skip") {
+    if (store.playCard(opt.cardId, { ph10Skip: true })) selectedCardId.value = null;
+    return;
+  }
   if (store.playCard(opt.cardId, { element: opt.element, value: opt.value })) {
     selectedCardId.value = null;
   }
@@ -75,6 +80,18 @@ const currentBorrowableSlots = computed(() => {
   const g = store.game;
   if (!g) return [];
   return g.market.borrowableSlots();
+});
+
+// ---- 质疑（可在任意玩家回合发动，可选质疑者/被质疑者） ----
+const challengeOpen = ref(false);
+const canChallenge = computed(() => {
+  const s = snap.value;
+  return (
+    !!s &&
+    (s.phase === "turn-start" || s.phase === "play") &&
+    s.board.length > 0 &&
+    (store.game?.config.voteEnabled ?? false)
+  );
 });
 const canBorrow = computed(() => {
   const s = snap.value;
@@ -130,21 +147,25 @@ const voteCountdown = computed(() => {
   return Math.max(0, Math.ceil((v.deadline - Date.now()) / 1000));
 });
 
-// ---- 技能（FR-3.8，二期） ----
+// ---- 技能 ----
+const skillModalSkill = ref<SkillId | null>(null);
 const skillPanel = computed(() => {
   const s = snap.value;
   if (!s?.skillsEnabled) return null;
   if (s.phase !== "turn-start" && s.phase !== "play") return null;
   return s.players[s.currentPlayerIdx] ?? null;
 });
-function useSkill(id: SkillId) {
-  store.useSkill(id);
-  if (snap.value?.skillPending) skillModalOpen.value = true;
+/** 技能是否分配给当前玩家（独占分配，D-32） */
+function skillAssignedToMe(id: SkillId): boolean {
+  return store.game?.config.skillAssignments?.[id] === snap.value?.currentPlayerIdx;
 }
-const skillModalOpen = ref(false);
-function resolveSkill(opts: { keepCardId?: string; draw?: boolean; discard?: boolean; cancel?: boolean }) {
-  store.skillResolve(opts);
-  skillModalOpen.value = false;
+function useSkill(id: SkillId) {
+  const def = SKILLS.find((s) => s.id === id)!;
+  if (def.needsDeck || def.needsTarget) {
+    skillModalSkill.value = id; // 参数类技能先打开配置弹窗
+  } else {
+    store.useSkill(id); // 即时类技能（ph10 / mix）
+  }
 }
 const skillEffectText = computed(() => {
   const s = snap.value;
@@ -155,7 +176,7 @@ const skillEffectText = computed(() => {
   return parts.join(" · ");
 });
 
-// ---- 组队（FR-3.9，二期） ----
+// ---- 组队 ----
 const teamLabel = (t: Team) =>
   t.playerIds.map((id) => snap.value?.players[id]?.name ?? `玩家${id + 1}`).join("、");
 </script>
@@ -215,20 +236,27 @@ const teamLabel = (t: Team) =>
         <div class="controls">
           <template v-if="snap.phase === 'turn-start'">
             <button class="primary" @click="store.finishTurnStart()">开始出牌</button>
+            <button v-if="canChallenge" @click="challengeOpen = true">质疑</button>
           </template>
           <template v-else-if="snap.phase === 'play'">
             <button class="danger" :disabled="plays.length > 0" @click="store.cannotPlay()">无法出牌</button>
-            <button :disabled="!store.game?.config.voteEnabled" @click="store.challenge()">质疑</button>
+            <button v-if="canChallenge" @click="challengeOpen = true">质疑</button>
           </template>
         </div>
 
-        <!-- 技能区（二期，默认关） -->
+        <!-- 技能区（默认关） -->
         <div v-if="skillPanel" class="skills">
           <span class="dim">技能</span>
-          <button v-for="sk in SKILLS" :key="sk.id" :disabled="skillPanel.skillCooldowns[sk.id] > 0" :title="sk.desc"
-            @click="useSkill(sk.id as SkillId)">
+          <button
+            v-for="sk in SKILLS"
+            :key="sk.id"
+            :disabled="skillPanel.skillCooldowns[sk.id] > 0 || !skillAssignedToMe(sk.id as SkillId)"
+            :title="sk.desc"
+            @click="useSkill(sk.id as SkillId)"
+          >
             {{ sk.name }}
-            <span v-if="skillPanel.skillCooldowns[sk.id] > 0" class="cd">冷却{{ skillPanel.skillCooldowns[sk.id] }}</span>
+            <span v-if="!skillAssignedToMe(sk.id as SkillId)" class="cd">未分配</span>
+            <span v-else-if="skillPanel.skillCooldowns[sk.id] > 0" class="cd">冷却{{ skillPanel.skillCooldowns[sk.id] }}</span>
             <span v-else class="cd ready">可发动</span>
           </button>
         </div>
@@ -240,12 +268,17 @@ const teamLabel = (t: Team) =>
             <template v-if="o.kind === 'element'">作为 {{ o.element }}（pH {{ selectedCard.ph }}）</template>
             <template v-else-if="o.kind === 'number'">数字 {{ o.value }}</template>
             <template v-else>符号 {{ o.symbol }}</template>
+            <template v-if="o.skill === 'ph10'"> · pH×10</template>
+            <template v-else-if="o.skill === 'mix'"> · 混用</template>
           </button>
           <button v-for="(o, i) in riskyForSelected" :key="'r' + i" class="risky" @click="doPlay(o)">
             <template v-if="o.kind === 'element'">冒险：作为 {{ o.element }}</template>
             <template v-else-if="o.kind === 'number'">冒险：数字 {{ o.value }}</template>
             <template v-else>冒险：符号 {{ o.symbol }}</template>
             <span class="risk-tag">将投票</span>
+          </button>
+          <button v-if="plays.some((o) => o.skill === 'ph10-skip')" class="skip" @click="store.playCard(selectedCard!.instanceId, { ph10Skip: true })">
+            用技能跳过本回合出牌（H pH=0.1）
           </button>
         </div>
 
@@ -315,7 +348,8 @@ const teamLabel = (t: Team) =>
     <!-- 弹窗 -->
     <VoteModal v-if="snap.phase === 'vote' && snap.vote" :session="snap.vote" :countdown="voteCountdown" />
     <SettlementModal v-if="snap.phase === 'settlement'" />
-    <SkillModal v-if="skillModalOpen && snap.skillPending" :pending="snap.skillPending" @resolve="resolveSkill" />
+    <SkillModal v-if="skillModalSkill" :skill-id="skillModalSkill" @close="skillModalSkill = null" />
+    <ChallengeModal v-if="challengeOpen" @close="challengeOpen = false" />
     <div v-if="snap.phase === 'game-over' && snap.gameOver" class="overlay">
       <div class="overlay-card">
         <h2>游戏结束</h2>
@@ -496,6 +530,9 @@ const teamLabel = (t: Team) =>
 .play-options button.risky {
   background: #6e2f3d;
   border: 1px dashed var(--danger);
+}
+.play-options button.skip {
+  background: #2d5b8f;
 }
 .risk-tag {
   margin-left: 4px;

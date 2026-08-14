@@ -138,7 +138,7 @@ describe("市场（FR-3.7）", () => {
     const slot = g.market.slots[0]!;
     const borrowedEl = slot.card!.element!;
     const sameEl = allCards.find((c) => c.type === "element" && c.element === borrowedEl && c.defId !== slot.card!.defId);
-    const pledge = p0.cardsOfType("element")[0]!;
+    const pledge = allCards.find((c) => c.type === "element" && c.element !== borrowedEl)!;
     setHand(g, 0, [pledge, ...(sameEl ? [sameEl] : [])]);
     expect(g.canEnterMarket()).toBe(true);
     const r = g.borrow(0, pledge.instanceId);
@@ -159,7 +159,9 @@ describe("市场（FR-3.7）", () => {
   it("逾期：借牌 pH 记入烧杯", () => {
     const g = makeGame(2);
     const p0 = g.players[0]!;
-    const pledge = p0.cardsOfType("element")[0]!;
+    const slot = g.market.slots[0]!;
+    const pledge = allCards.find((c) => c.type === "element" && c.element !== slot.card!.element)!;
+    setHand(g, 0, [pledge]);
     const r = g.borrow(0, pledge.instanceId);
     expect(r.ok).toBe(true);
     const borrowed = p0.borrowedCard!;
@@ -237,7 +239,7 @@ describe("系统判不合法 → 落场+投票（FR-3.5.1 / D-20 已确认）", 
     expect(g.board.map((t) => t.card.instanceId)).toContain(n3.instanceId);
   });
 
-  it("判不合理：回滚出牌 + 被质疑者强制吃粉牌", () => {
+  it("判不合理：回滚出牌 + 强制吃粉牌 + 清场进入新方程式（issue：#7/#8）", () => {
     const g = makeGame(2, { maxNumber: 2 });
     const { n3 } = setupVote(g);
     const p0 = g.players[0]!;
@@ -245,7 +247,10 @@ describe("系统判不合法 → 落场+投票（FR-3.5.1 / D-20 已确认）", 
     expect(g.phase).toBe("vote");
     g.castVote(0, "unreasonable");
     g.castVote(1, "unreasonable");
-    expect(g.phase).toBe("play"); // 回滚后继续出牌阶段
+    expect(g.phase).toBe("turn-start"); // 吃完惩罚 → 下一位玩家开始
+    expect(g.currentPlayerIdx).toBe(1); // 被质疑者 p0 的下一位
+    expect(g.round).toBe(2);
+    expect(g.board).toHaveLength(0); // 清空界面进入新的方程式
     expect(g.board.map((t) => t.card.instanceId)).not.toContain(n3.instanceId); // 出牌被回滚
     expect(p0.penalties.length).toBeGreaterThan(0); // 吃了粉牌（强制方式二，自动弃 hand[0]）
     expect(p0.hand).toHaveLength(1); // 弃1补1后仍有一张
@@ -371,8 +376,10 @@ describe("评审修复回归", () => {
   it("C2: 打出借来的牌后借贷解除、市场补牌、不再逾期计 pH", () => {
     const g = makeGame(2);
     const p0 = g.players[0]!;
-    const pledge = p0.cardsOfType("element")[0]!;
-    g.borrow(0, pledge.instanceId);
+    const slot = g.market.slots[0]!;
+    const pledge = allCards.find((c) => c.type === "element" && c.element !== slot.card!.element)!;
+    setHand(g, 0, [pledge]);
+    expect(g.borrow(0, pledge.instanceId).ok).toBe(true);
     const borrowed = p0.borrowedCard!;
     g.finishTurnStart();
     g.currentPlayerIdx = 0;
@@ -469,65 +476,142 @@ describe("评审修复回归", () => {
   });
 });
 
-describe("技能系统（FR-3.8，二期）", () => {
-  it("ph10 当数字：发动后元素牌出现数字出牌选项，可当数字打出", () => {
+describe("技能系统（FR-3.8，D-32 独占分配 + issue：#2 修订）", () => {
+  it("开启技能且未提供分配时自动按座位分配；未分配技能不可用", () => {
     const g = makeGame(2, { skillsEnabled: true });
+    // 6 技能轮流：p0 → peek-reorder，p1 → ph10-number
+    expect(g.config.skillAssignments).toMatchObject({ "peek-reorder": 0, "ph10-number": 1 });
+    expect(g.canUseSkill("peek-reorder")).toEqual({ ok: true });
+    expect(g.canUseSkill("ph10-number").ok).toBe(false); // 已分配给 p1
+    expect(g.canUseSkill("no-market").ok).toBe(false); // 未分配
+  });
+
+  it("看牌重排：任意牌堆顶 3 张、任意调换顺序（issue：#2-1）", () => {
+    const g = makeGame(2, { skillsEnabled: true, skillAssignments: { "peek-reorder": 0 } });
     const p0 = g.players[0]!;
     g.finishTurnStart();
-    // 先打一个元素作为首个化合物，再测 ph10 当数字
-    const el = p0.hand.find((c) => c.type === "element")!;
-    g.playCard(el.instanceId);
-    g.finishTurnStart();
-    const p1 = g.currentPlayer;
-    p1.hand = [allCards.find((c) => c.type === "element" && c.element === "H")!];
-    const r = g.useSkill("ph10-number");
+    const before = g.decks.number.pile.length;
+    const r = g.useSkill("peek-reorder", { deck: "number" });
     expect(r.ok).toBe(true);
-    const ph10Opts = g.legalPlays().filter((o) => o.skill === "ph10");
-    expect(ph10Opts.length).toBe(1);
-    expect(ph10Opts[0]!.value).toBe(1); // H 0.1 → 1
-    const played = g.playCard(ph10Opts[0]!.cardId, { value: 1 });
+    expect(g.skillPending?.deck).toBe("number");
+    expect(g.skillPending?.peeked).toHaveLength(3);
+    expect(g.decks.number.pile.length).toBe(before - 3);
+    const [a, b, c] = g.skillPending!.peeked;
+    // 任意顺序：顶部 → a, 中间 → c, 底部 → b
+    expect(g.skillResolve({ order: [a!.instanceId, c!.instanceId, b!.instanceId] }).ok).toBe(true);
+    expect(g.skillPending).toBeNull();
+    expect(g.decks.number.pile.length).toBe(before);
+    const top = g.decks.number.pile[g.decks.number.pile.length - 1]!;
+    expect(top.instanceId).toBe(a!.instanceId);
+    const mid = g.decks.number.pile[g.decks.number.pile.length - 2]!;
+    expect(mid.instanceId).toBe(c!.instanceId);
+    expect(g.decks.number.pile[g.decks.number.pile.length - 3]!.instanceId).toBe(b!.instanceId);
+  });
+
+  it("ph10 当数字：非 H 元素可当数字打出（O 0.2 → 2）", () => {
+    const g = makeGame(2, { skillsEnabled: true, skillAssignments: { "ph10-number": 1 } });
+    g.currentPlayerIdx = 1;
+    g.phase = "play";
+    const p1 = g.currentPlayer;
+    const cu = allCards.find((c) => c.type === "element" && c.element === "Cu")!;
+    g.board = [{ card: cu, playerId: 0, value: 0 }]; // 场上已有 Cu，保证数字牌可落
+    const o = allCards.find((c) => c.type === "element" && c.element === "O")!;
+    p1.hand = [o];
+    expect(g.useSkill("ph10-number").ok).toBe(true);
+    const ph10Opts = g.legalPlays().filter((x) => x.skill === "ph10");
+    expect(ph10Opts).toHaveLength(1);
+    expect(ph10Opts[0]!.value).toBe(2); // O 0.2 → 2
+    const played = g.playCard(ph10Opts[0]!.cardId, { value: 2 });
     expect(played.ok).toBe(true);
-    expect(g.board[g.board.length - 1]!.value).toBe(1);
+    expect(g.board[g.board.length - 1]!.value).toBe(2);
     expect(g.board[g.board.length - 1]!.asNumber).toBe(true);
   });
 
+  it("ph10：选择 H（pH=0.1）视为跳过本回合出牌（issue：#2-2）", () => {
+    const g = makeGame(2, { skillsEnabled: true, skillAssignments: { "ph10-number": 1 } });
+    g.currentPlayerIdx = 1;
+    g.phase = "play";
+    const p1 = g.currentPlayer;
+    const cu = allCards.find((c) => c.type === "element" && c.element === "Cu")!;
+    g.board = [{ card: cu, playerId: 0, value: 0 }];
+    const h = allCards.find((c) => c.type === "element" && c.element === "H")!;
+    p1.hand = [h];
+    expect(g.useSkill("ph10-number").ok).toBe(true);
+    // H 不再作为数字 1 打出（0.1 → 跳过）
+    expect(g.legalPlays().some((o) => o.skill === "ph10" && o.value === 1)).toBe(false);
+    const skipOpt = g.legalPlays().find((o) => o.skill === "ph10-skip");
+    expect(skipOpt).toBeTruthy();
+    expect(g.playCard(h.instanceId, { ph10Skip: true }).ok).toBe(true);
+    expect(g.board).toHaveLength(1); // H 未落场
+    // 用元素牌代替数字牌：H 必须打出（弃入弃牌堆）
+    expect(g.players[1]!.hand.map((c) => c.instanceId)).not.toContain(h.instanceId);
+    expect(g.decks.element.discard.some((c) => c.instanceId === h.instanceId)).toBe(true);
+    expect(g.currentPlayerIdx).toBe(0); // 轮到下一位
+  });
+
+  it("看牌抽/弃：指定一人查看 3 张元素，抽取一张并给出同类牌（issue：#2-3）", () => {
+    const g = makeGame(2, { skillsEnabled: true, skillAssignments: { "peek-draw": 0 } });
+    g.finishTurnStart();
+    const p0 = g.currentPlayer;
+    const o = allCards.find((c) => c.type === "element" && c.element === "O")!;
+    const n = allCards.find((c) => c.type === "element" && c.element === "N")!;
+    const s = allCards.find((c) => c.type === "element" && c.element === "S")!;
+    const giveEl = allCards.find((c) => c.type === "element" && c.element === "Cu")!;
+    setHand(g, 1, [o, n, s]);
+    setHand(g, 0, [giveEl]);
+    const r = g.useSkill("peek-draw", { targetPlayerId: 1, category: "element" });
+    expect(r.ok).toBe(true);
+    expect(g.skillPending?.peeked).toHaveLength(3);
+    // 拿走 O，给出 Cu（同类元素）
+    expect(g.skillResolve({ take: o.instanceId, give: giveEl.instanceId }).ok).toBe(true);
+    expect(g.players[0]!.hand.map((c) => c.instanceId)).toContain(o.instanceId); // 取走给自己
+    expect(g.players[1]!.hand.map((c) => c.instanceId)).toContain(giveEl.instanceId); // 给其同类牌
+    expect(g.players[1]!.hand.map((c) => c.instanceId)).not.toContain(o.instanceId);
+  });
+
+  it("看牌抽/弃：查看 2 张数字并弃一张（issue：#2-3）", () => {
+    const g = makeGame(2, { skillsEnabled: true, skillAssignments: { "peek-draw": 0 } });
+    g.finishTurnStart();
+    const n2 = allCards.find((c) => c.type === "number" && c.value === 2)!;
+    const n3 = allCards.find((c) => c.type === "number" && c.value === 3)!;
+    setHand(g, 1, [n2, n3]);
+    expect(g.useSkill("peek-draw", { targetPlayerId: 1, category: "number" }).ok).toBe(true);
+    expect(g.skillPending?.peeked).toHaveLength(2);
+    expect(g.skillResolve({ discard: n3.instanceId }).ok).toBe(true);
+    expect(g.players[1]!.hand.map((c) => c.instanceId)).not.toContain(n3.instanceId);
+    expect(g.decks.number.discard.some((c) => c.instanceId === n3.instanceId)).toBe(true);
+  });
+
   it("mix 混用：O/I/N/K 互相替代", () => {
-    const g = makeGame(2, { skillsEnabled: true });
+    const g = makeGame(2, { skillsEnabled: true, skillAssignments: { "mix-ink": 0 } });
     g.finishTurnStart();
     const p0 = g.currentPlayer;
     const o = allCards.find((c) => c.type === "element" && c.element === "O")!;
     p0.hand = [o];
-    const r = g.useSkill("mix-ink");
-    expect(r.ok).toBe(true);
-    const mixOpts = g.legalPlays().filter((o2) => o2.skill === "mix");
+    expect(g.useSkill("mix-ink").ok).toBe(true);
+    const mixOpts = g.legalPlays().filter((x) => x.skill === "mix");
     expect(mixOpts.map((x) => x.element).sort()).toEqual(["I", "K", "N"]);
   });
 
-  it("禁市场：本轮其他玩家不能进市场", () => {
-    const g = makeGame(2, { skillsEnabled: true });
-    const p0 = g.currentPlayer; // turn-start
-    expect(g.useSkill("no-market").ok).toBe(true);
+  it("禁市场：目标玩家本轮不能进市场，发动者不受影响（issue：#2-5）", () => {
+    const g = makeGame(2, { skillsEnabled: true, skillAssignments: { "no-market": 0 } });
+    const p0 = g.players[0]!;
+    const m0 = g.market.slots[0]!.card!;
+    p0.hand = [allCards.find((c) => c.type === "element" && c.element !== m0.element)!];
+    expect(g.useSkill("no-market", { targetPlayerId: 1 }).ok).toBe(true);
     expect(g.canEnterMarket()).toBe(true); // 发动者不受影响
-    g.finishTurnStart();
-    g.currentPlayerIdx = 1; // 让 p1 进入 turn-start
-    g.phase = "turn-start";
-    expect(g.canEnterMarket()).toBe(false);
-  });
-
-  it("禁化学式：本轮其他玩家不能打元素牌", () => {
-    const g = makeGame(2, { skillsEnabled: true });
-    expect(g.useSkill("no-chemistry").ok).toBe(true); // turn-start 即可发动
     g.currentPlayerIdx = 1;
     g.phase = "turn-start";
-    g.finishTurnStart();
-    const el = g.currentPlayer.hand.find((c) => c.type === "element")!;
-    const r = g.playCard(el.instanceId);
-    expect(r.ok).toBe(false);
-    expect(r.reason).toContain("禁化学式");
+    expect(g.canEnterMarket()).toBe(false); // 目标玩家被禁
+    g.currentPlayerIdx = 0;
+    g.phase = "turn-start";
+    expect(g.canEnterMarket()).toBe(true);
   });
 
+
+
   it("冷却按发动者完成回合递减（含技能CD+三轮惩罚）", () => {
-    const g = makeGame(2, { skillsEnabled: true });
+    const g = makeGame(2, { skillsEnabled: true, skillAssignments: { "ph10-number": 0 } });
     g.finishTurnStart();
     const p0 = g.currentPlayer;
     expect(g.useSkill("ph10-number").ok).toBe(true);
@@ -543,11 +627,133 @@ describe("技能系统（FR-3.8，二期）", () => {
     const p1 = g.players[1]!;
     p1.addPenalty({ id: "cd", defId: "P15", name: "技能CD+三轮", effect: "skill-cd+3", duration: "permanent", roundsLeft: null, acquiredRound: 1 });
     p1.skillCooldowns = {};
+    g.config.skillAssignments = { ...g.config.skillAssignments, "no-market": 1 };
     g.currentPlayerIdx = 1;
     g.phase = "turn-start";
     g.finishTurnStart();
-    expect(g.useSkill("no-market").ok).toBe(true);
+    expect(g.useSkill("no-market", { targetPlayerId: 0 }).ok).toBe(true);
     expect(p1.skillCooldown("no-market")).toBe(3 + 3);
+  });
+
+  it("禁化学式：目标玩家不可打出被禁化学式，其余牌不受限（issue：#2-6）", () => {
+    const g = makeGame(3, { skillsEnabled: true, skillAssignments: { "no-chemistry": 0 } });
+    expect(g.useSkill("no-chemistry", { targetPlayerId: 1, bannedFormula: "CO2", suggestion: "可打 CO" }).ok).toBe(true);
+    expect(g.noChemistry?.banned).toEqual({ C: 1, O: 2 });
+    expect(g.noChemistry?.suggestion).toBe("可打 CO");
+    // 非法被禁化学式被拒绝
+    expect(g.useSkill("no-chemistry", { targetPlayerId: 1, bannedFormula: "Xx9" }).ok).toBe(false);
+    const c = allCards.find((x) => x.type === "element" && x.element === "C")!;
+    const o = allCards.find((x) => x.type === "element" && x.element === "O")!;
+    const n2 = allCards.find((x) => x.type === "number" && x.value === 2)!;
+    // 目标玩家 p1：场上 O+C，打出数字 2 → 第一个数字分配给第一个元素 O → {C:1,O:2} = CO2 被禁
+    g.board = [{ card: o, playerId: 0, value: 0 }, { card: c, playerId: 0, value: 0 }];
+    g.currentPlayerIdx = 1;
+    g.phase = "play";
+    g.players[1]!.hand = [n2];
+    const r = g.playCard(n2.instanceId);
+    expect(r.ok).toBe(false);
+    expect(r.reason).toContain("禁化学式");
+    // 非目标玩家 p0：同样局面可正常打出 CO2
+    g.players[1]!.hand = [];
+    g.players[0]!.hand = [n2];
+    g.currentPlayerIdx = 0;
+    g.phase = "play";
+    const r0 = g.playCard(n2.instanceId);
+    expect(r0.ok).toBe(true); // CO2 合法且未被禁
+  });
+});
+
+describe("质疑：可选质疑者/被质疑者（issue：#9）", () => {
+  it("在其他玩家回合由任意玩家发动，指定质疑者与被质疑者", () => {
+    const g = makeGame(3, { seatOrder: [0, 1, 2] });
+    g.finishTurnStart();
+    g.playCard(g.currentPlayer.cardsOfType("element")[0]!.instanceId);
+    g.finishTurnStart(); // p1 出牌阶段
+    // p2 质疑 p0
+    const r = g.challenge(2, 0);
+    expect(r.ok).toBe(true);
+    expect(g.vote?.challengerPlayerId).toBe(2);
+    expect(g.vote?.targetPlayerId).toBe(0);
+    // 质疑自己被拒绝
+    expect(g.challenge(1, 1).ok).toBe(false);
+  });
+
+  it("玩家质疑判不合理：被质疑者吃粉牌后清场，下一位开始", () => {
+    const g = makeGame(2);
+    g.finishTurnStart();
+    const p0 = g.currentPlayer;
+    const e = p0.cardsOfType("element")[0]!;
+    g.playCard(e.instanceId);
+    g.finishTurnStart(); // p1 回合开始
+    expect(g.challenge(1, 0).ok).toBe(true);
+    expect(g.phase).toBe("vote");
+    g.castVote(0, "unreasonable");
+    g.castVote(1, "unreasonable");
+    expect(g.phase).toBe("turn-start");
+    expect(g.board).toHaveLength(0); // 清空进入新方程式
+    expect(g.round).toBe(2);
+    expect(g.currentPlayerIdx).toBe(1); // 被质疑者 p0 的下一位
+    expect(g.players[0]!.penalties.length).toBeGreaterThan(0); // 吃了粉牌
+  });
+});
+
+describe("当元素已打过时允许冒险（issue：#10）", () => {
+  it("重复元素出牌落场并触发投票；判不合理回滚并清场", () => {
+    const g = makeGame(2);
+    const p0 = g.players[0]!;
+    const cu = allCards.find((c) => c.type === "element" && c.element === "Cu")!;
+    const cu2 = allCards.find((c) => c.type === "element" && c.element === "Cu" && c.instanceId !== cu.instanceId)!;
+    g.board = [{ card: cu, playerId: 0, value: 0 }]; // 场上已有 Cu
+    g.currentPlayerIdx = 0;
+    g.phase = "play";
+    p0.hand = [cu2];
+    // 再打一张 Cu → 冒险出牌 + 投票
+    const r = g.playCard(cu2.instanceId);
+    expect(r.ok).toBe(true);
+    expect(g.phase).toBe("vote");
+    expect(g.board.map((t) => t.card.instanceId)).toContain(cu2.instanceId);
+    // 判不合理 → 回滚 + 吃粉牌 + 清场
+    g.castVote(0, "unreasonable");
+    g.castVote(1, "unreasonable");
+    expect(g.phase).toBe("turn-start");
+    expect(g.board).toHaveLength(0);
+    // 回滚后的 cu2 被强制方式二当作弃牌弃掉（自动弃手牌第一张）
+    expect(g.decks.element.discard.some((c) => c.instanceId === cu2.instanceId)).toBe(true);
+  });
+});
+
+describe("替代元素导致场上同元素（issue：#5）", () => {
+  it("限制牌当作 Fe 打出后，真 Fe 视为重复元素 → 冒险出牌+投票；可继续则组成按替代元素累加", () => {
+    const g = makeGame(2);
+    const p0 = g.players[0]!;
+    const cAsFe = allCards.find((c) => c.type === "element" && c.name.startsWith("C-仅非金属，Fe"))!;
+    const fe = allCards.find((c) => c.type === "element" && c.element === "Fe")!;
+    g.board = [{ card: fe, playerId: 1, value: 0 }]; // 场上已有真 Fe
+    g.currentPlayerIdx = 0;
+    g.phase = "play";
+    p0.hand = [cAsFe];
+    // 限制牌当作 Fe 打出 → 与场上 Fe 重复 → 落场 + 全员投票
+    const r = g.playCard(cAsFe.instanceId, { element: "Fe" });
+    expect(r.ok).toBe(true);
+    expect(g.phase).toBe("vote");
+    expect(g.board).toHaveLength(2);
+    // 判可继续：组成按替代元素（Fe）累加
+    g.castVote(0, "continue");
+    g.castVote(1, "continue");
+    expect(g.snapshot().parsed.current!.composition).toEqual({ Fe: 2 });
+  });
+
+  it("替代元素不再被记为卡面元素（如 Fe 不会变成 FeC）", () => {
+    const g = makeGame(2);
+    const p0 = g.players[0]!;
+    const cAsFe = allCards.find((c) => c.type === "element" && c.name.startsWith("C-仅非金属，Fe"))!;
+    g.currentPlayerIdx = 0;
+    g.phase = "play";
+    p0.hand = [cAsFe];
+    const r = g.playCard(cAsFe.instanceId, { element: "Fe" });
+    expect(r.ok).toBe(true);
+    expect(g.phase).toBe("turn-start"); // 无投票：Fe 单质可覆盖，回合正常流转
+    expect(g.snapshot().parsed.current!.composition).toEqual({ Fe: 1 });
   });
 });
 

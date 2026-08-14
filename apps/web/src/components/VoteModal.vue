@@ -25,7 +25,9 @@ function vote(playerId: number, verdict: "continue" | "unreasonable") {
       <h3>质疑投票</h3>
       <p class="desc">{{ session.description }}</p>
       <p class="dim">
-        被质疑者：{{ store.snap?.players[session.targetPlayerId]?.name }} · 剩余 {{ countdown }}s（超时视为弃权）
+        被质疑者：{{ store.snap?.players[session.targetPlayerId]?.name }} ·
+        <template v-if="session.challengerPlayerId !== null">质疑者：{{ store.snap?.players[session.challengerPlayerId]?.name }} ·</template>
+        剩余 {{ countdown }}s（超时视为弃权）
       </p>
       <div class="voters">
         <div v-for="p in store.snap?.players ?? []" :key="p.id" class="voter" :class="{ voted: session.voted[p.id] }">

@@ -11,13 +11,15 @@ import type { Verdict } from "./vote";
 /** 客户端 → 引擎 指令 */
 export type Command =
   | { type: "startGame"; config: GameConfig }
-  | { type: "playCard"; cardId: string; element?: string; value?: number }
+  | { type: "playCard"; cardId: string; element?: string; value?: number; ph10Skip?: boolean }
   | { type: "cannotPlay" }
   | { type: "settle"; method: 1 | 2; discardCardId?: string }
-  | { type: "challenge" }
+  | { type: "challenge"; challengerPlayerId?: number; targetPlayerId?: number }
   | { type: "castVote"; playerId: number; verdict: Verdict }
   | { type: "borrow"; slotIndex: number; replacementCardId: string }
   | { type: "returnBorrow"; cardId: string }
+  | { type: "useSkill"; skillId: string; deck?: "element" | "number" | "symbol"; targetPlayerId?: number; category?: "element" | "number"; bannedFormula?: string; suggestion?: string }
+  | { type: "skillResolve"; order?: string[]; take?: string; give?: string; discard?: string; cancel?: boolean }
   | { type: "finishTurnStart" }
   | { type: "tick"; now: number };
 
@@ -55,7 +57,7 @@ export class LocalGameHost implements GameHost {
         g.start();
         break;
       case "playCard":
-        g.playCard(cmd.cardId, { element: cmd.element, value: cmd.value });
+        g.playCard(cmd.cardId, { element: cmd.element, value: cmd.value, ph10Skip: cmd.ph10Skip });
         break;
       case "cannotPlay":
         g.cannotPlay();
@@ -64,7 +66,7 @@ export class LocalGameHost implements GameHost {
         g.settle(cmd.method, cmd.discardCardId);
         break;
       case "challenge":
-        g.challenge();
+        g.challenge(cmd.challengerPlayerId, cmd.targetPlayerId);
         break;
       case "castVote":
         g.castVote(cmd.playerId, cmd.verdict);
@@ -74,6 +76,18 @@ export class LocalGameHost implements GameHost {
         break;
       case "returnBorrow":
         g.returnBorrow(cmd.cardId);
+        break;
+      case "useSkill":
+        g.useSkill(cmd.skillId as never, {
+          deck: cmd.deck,
+          targetPlayerId: cmd.targetPlayerId,
+          category: cmd.category,
+          bannedFormula: cmd.bannedFormula,
+          suggestion: cmd.suggestion,
+        });
+        break;
+      case "skillResolve":
+        g.skillResolve(cmd);
         break;
       case "finishTurnStart":
         g.finishTurnStart();

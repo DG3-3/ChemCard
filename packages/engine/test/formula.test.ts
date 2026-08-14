@@ -73,11 +73,39 @@ describe("化学式解析（FR-3.3.2/3.3.7）", () => {
     expect(parsed.current!.composition).toEqual({ Cu: 2, O: 5, H: 2, C: 1 });
   });
 
-  it("同元素重复打出被拒绝", () => {
+  it("同元素重复打出：允许冒险落场并触发投票（issue：#10）", () => {
     const tokens = [t(el("Cu")), t(num(2)), t(el("O")), t(num(2))];
     const r = checkPlay(tokens, { kind: "element", card: el("O"), element: "O", ph: 0.2 }, ctx);
-    expect(r.ok).toBe(false);
+    expect(r.ok).toBe(true);
+    expect(r.vote).toBe(true);
     expect(r.reason).toContain("已在当前化合物");
+  });
+
+  it("重复元素落场后：下标按各次出现累加（D-22 放宽）", () => {
+    // [Cu 2 O 2 O]：第二个 O 隐式 1 → O = 2+1 = 3
+    const tokens = [t(el("Cu")), t(num(2)), t(el("O")), t(num(2)), t(el("O"))];
+    const parsed = parseBoard(tokens);
+    expect(parsed.current!.composition).toEqual({ Cu: 2, O: 3 });
+    // [O 2 O 3]：两个 O 分别分配 2 与 3 → O = 5
+    const tokens2 = [t(el("O")), t(num(2)), t(el("O")), t(num(3))];
+    const parsed2 = parseBoard(tokens2);
+    expect(parsed2.current!.composition).toEqual({ O: 5 });
+  });
+
+  it("替代元素按打出时的元素计入化合物（issue：#5：手牌被当作不同元素）", () => {
+    // C-仅非金属,Fe 当作 Fe 打出 → 化合物按 Fe 计（而非卡面 C）
+    const cAsFe = { card: el("C", 0.2, "C-仅非金属，Fe"), playerId: 0, value: 0, asElement: "Fe" };
+    const fe = t(el("Fe"));
+    const tokens = [cAsFe, fe];
+    const parsed = parseBoard(tokens);
+    // 场上显示两个 Fe（真 Fe + 替代 Fe），组成 Fe:2，而不是 FeC
+    expect(parsed.current!.composition).toEqual({ Fe: 2 });
+  });
+
+  it("compositionAfter 携带替代元素（与 board token 一致）", () => {
+    const tokens: BoardToken[] = [];
+    const comp = compositionAfter(tokens, { kind: "element", card: el("C", 0.2, "C-仅非金属，Fe"), element: "Fe", ph: 0.2 });
+    expect(comp).toEqual({ Fe: 1 });
   });
 
   it("数字牌不能多于元素牌（化合物首牌必须是元素）", () => {

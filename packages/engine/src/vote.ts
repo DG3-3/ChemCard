@@ -8,6 +8,8 @@ export interface VoteSession {
   id: number;
   /** 触发方式 */
   trigger: "system" | "player";
+  /** 质疑发起者（可选质疑者，issue：#9） */
+  challengerPlayerId: number | null;
   /** 被质疑者（判不合理时吃粉牌） */
   targetPlayerId: number;
   /** 被质疑对象描述（用于弹窗展示） */
@@ -33,10 +35,12 @@ export function createVote(
   timeoutMs: number,
   now: number,
   rollbackCardIds: string[] = [],
+  challengerPlayerId: number | null = null,
 ): VoteSession {
   return {
     id,
     trigger,
+    challengerPlayerId,
     targetPlayerId,
     description,
     voted: new Array(numPlayers).fill(false),

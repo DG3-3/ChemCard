@@ -2,8 +2,9 @@
  * build-cards.ts — 生成 data/cards.json（卡牌唯一数据源）
  * 数据来源：SRS 第 8 章卡表（原《卡牌统计数据.xlsx》转录）
  * 运行：npm run build:data
+ * 注意：generatedAt 仅在文件首次生成时写入当前时间，之后保留旧值 → 重建产物与仓库一致（CI 校验）。
  */
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -207,9 +208,20 @@ if (errors.length) {
   process.exit(1);
 }
 
+// 保留既有 generatedAt，保证重建产物与仓库一致（issue：#6 CI 数据产物一致性）
+let generatedAt = new Date().toISOString();
+if (existsSync(OUT)) {
+  try {
+    const prev = JSON.parse(readFileSync(OUT, "utf8")) as { generatedAt?: string };
+    if (prev.generatedAt) generatedAt = prev.generatedAt;
+  } catch {
+    /* 损坏则重新生成 */
+  }
+}
+
 const out = {
   version: 1,
-  generatedAt: new Date().toISOString(),
+  generatedAt,
   summary: { ...byType, total },
   cards,
 };
