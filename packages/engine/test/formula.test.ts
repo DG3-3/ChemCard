@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { defToCard } from "../src/cards";
-import { checkPlay, compositionAfter, parseBoard, evaluateBoard, type BoardToken } from "../src/formula";
+import { checkPlay, compositionAfter, parseBoard, evaluateBoard, equationConservationBroken, type BoardToken } from "../src/formula";
 import { CompoundIndex, type CompoundIndexData } from "../src/compounds";
 import type { Card } from "../src/types";
 
@@ -156,5 +156,27 @@ describe("evaluateBoard", () => {
     evaluateBoard(parsed, ctx);
     expect(parsed.reactants[0]!.complete).toBe(true);
     expect(parsed.reactants[0]!.covered).toBe(true);
+  });
+});
+
+describe("方程式元素种类守恒预判（D-28）", () => {
+  it("C = Si：产物侧含左侧没有的元素 → 不可能守恒", () => {
+    const tokens = [t(el("C")), t(sym("="))];
+    expect(equationConservationBroken(tokens, { kind: "element", card: el("Si"), element: "Si", ph: 0.4 })).toBe(true);
+  });
+
+  it("C + O2 = CO2：两侧种类一致 → 不拦截", () => {
+    const tokens = [t(el("C")), t(sym("+")), t(el("O")), t(num(2)), t(sym("="))];
+    expect(equationConservationBroken(tokens, { kind: "element", card: el("C"), element: "C", ph: 0.1 })).toBe(false);
+  });
+
+  it("C + O2 = C：产物侧 ⊂ 反应物侧 → 有救不拦截", () => {
+    const tokens = [t(el("C")), t(sym("+")), t(el("O")), t(num(2)), t(sym("=")), t(el("C"))];
+    expect(equationConservationBroken(tokens, { kind: "number", card: num(1), value: 1 })).toBe(false);
+  });
+
+  it("'=' 未打出前不判定", () => {
+    const tokens = [t(el("C")), t(sym("+")), t(el("O")), t(num(2))];
+    expect(equationConservationBroken(tokens, { kind: "element", card: el("Si"), element: "Si", ph: 0.4 })).toBe(false);
   });
 });

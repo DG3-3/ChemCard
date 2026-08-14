@@ -7,7 +7,7 @@ import { serializeGame, deserializeGame } from "../src/save";
 import cardsData from "../../../data/cards.json";
 import type { CardDataFile } from "../src/types";
 const cardData = cardsData as CardDataFile;
-import { defToCard } from "../src/cards";
+import { defToCard, isMetal } from "../src/cards";
 import type { Card } from "../src/types";
 
 const indexData = (await import("../../../data/compounds.index.json")).default as CompoundIndexData;
@@ -466,5 +466,145 @@ describe("评审修复回归", () => {
     const c2 = deck.draw(g.rng);
     expect(c2).toBeTruthy(); // 洗回弃牌堆
     expect(deck.remaining + deck.discardCount).toBe(2); // 洗回的 3 张中已抽 1 张
+  });
+});
+
+describe("技能系统（FR-3.8，二期）", () => {
+  it("ph10 当数字：发动后元素牌出现数字出牌选项，可当数字打出", () => {
+    const g = makeGame(2, { skillsEnabled: true });
+    const p0 = g.players[0]!;
+    g.finishTurnStart();
+    // 先打一个元素作为首个化合物，再测 ph10 当数字
+    const el = p0.hand.find((c) => c.type === "element")!;
+    g.playCard(el.instanceId);
+    g.finishTurnStart();
+    const p1 = g.currentPlayer;
+    p1.hand = [allCards.find((c) => c.type === "element" && c.element === "H")!];
+    const r = g.useSkill("ph10-number");
+    expect(r.ok).toBe(true);
+    const ph10Opts = g.legalPlays().filter((o) => o.skill === "ph10");
+    expect(ph10Opts.length).toBe(1);
+    expect(ph10Opts[0]!.value).toBe(1); // H 0.1 → 1
+    const played = g.playCard(ph10Opts[0]!.cardId, { value: 1 });
+    expect(played.ok).toBe(true);
+    expect(g.board[g.board.length - 1]!.value).toBe(1);
+    expect(g.board[g.board.length - 1]!.asNumber).toBe(true);
+  });
+
+  it("mix 混用：O/I/N/K 互相替代", () => {
+    const g = makeGame(2, { skillsEnabled: true });
+    g.finishTurnStart();
+    const p0 = g.currentPlayer;
+    const o = allCards.find((c) => c.type === "element" && c.element === "O")!;
+    p0.hand = [o];
+    const r = g.useSkill("mix-ink");
+    expect(r.ok).toBe(true);
+    const mixOpts = g.legalPlays().filter((o2) => o2.skill === "mix");
+    expect(mixOpts.map((x) => x.element).sort()).toEqual(["I", "K", "N"]);
+  });
+
+  it("禁市场：本轮其他玩家不能进市场", () => {
+    const g = makeGame(2, { skillsEnabled: true });
+    const p0 = g.currentPlayer; // turn-start
+    expect(g.useSkill("no-market").ok).toBe(true);
+    expect(g.canEnterMarket()).toBe(true); // 发动者不受影响
+    g.finishTurnStart();
+    g.currentPlayerIdx = 1; // 让 p1 进入 turn-start
+    g.phase = "turn-start";
+    expect(g.canEnterMarket()).toBe(false);
+  });
+
+  it("禁化学式：本轮其他玩家不能打元素牌", () => {
+    const g = makeGame(2, { skillsEnabled: true });
+    expect(g.useSkill("no-chemistry").ok).toBe(true); // turn-start 即可发动
+    g.currentPlayerIdx = 1;
+    g.phase = "turn-start";
+    g.finishTurnStart();
+    const el = g.currentPlayer.hand.find((c) => c.type === "element")!;
+    const r = g.playCard(el.instanceId);
+    expect(r.ok).toBe(false);
+    expect(r.reason).toContain("禁化学式");
+  });
+
+  it("冷却按发动者完成回合递减（含技能CD+三轮惩罚）", () => {
+    const g = makeGame(2, { skillsEnabled: true });
+    g.finishTurnStart();
+    const p0 = g.currentPlayer;
+    expect(g.useSkill("ph10-number").ok).toBe(true);
+    expect(p0.skillCooldown("ph10-number")).toBe(3);
+    // p0 完成一回合
+    const el = p0.hand.find((c) => c.type === "element")!;
+    g.playCard(el.instanceId);
+    expect(p0.skillCooldown("ph10-number")).toBe(2);
+    // 冷却结束后才可再次发动
+    p0.skillCooldowns = {};
+    expect(g.phase).toBe("turn-start");
+    // 带惩罚
+    const p1 = g.players[1]!;
+    p1.addPenalty({ id: "cd", defId: "P15", name: "技能CD+三轮", effect: "skill-cd+3", duration: "permanent", roundsLeft: null, acquiredRound: 1 });
+    p1.skillCooldowns = {};
+    g.currentPlayerIdx = 1;
+    g.phase = "turn-start";
+    g.finishTurnStart();
+    expect(g.useSkill("no-market").ok).toBe(true);
+    expect(p1.skillCooldown("no-market")).toBe(3 + 3);
+  });
+});
+
+describe("组队模式（FR-3.9，二期）", () => {
+  it("4 人 2 队：一队一杯，pH 共同累计", () => {
+    const g = makeGame(4, { teamMode: true, teamSize: 2 });
+    expect(g.teams.length).toBe(2);
+    const t0 = g.teams[0]!;
+    expect(t0.playerIds).toEqual([0, 1]);
+    g.finishTurnStart();
+    const p0 = g.players[0]!;
+    p0.ph = 1.5; // 走队杯代理
+    expect(t0.ph).toBe(1.5);
+    expect(g.players[1]!.ph).toBe(1.5); // 队友读到同一队杯
+    expect(g.players[2]!.ph).toBe(0); // 另一队独立
+  });
+
+  it("整队淘汰：队杯 pH ≥ 容量 → 整队结束", () => {
+    const g = makeGame(4, { teamMode: true, teamSize: 2 });
+    g.finishTurnStart();
+    const p0 = g.players[0]!;
+    p0.ph = 4.0; // 容量 4
+    g.players[0]!.ph = 3.5;
+    g.finishTurnStart();
+    g.players[1]!.ph = 0.6; // 队杯 4.1 ≥ 4
+    g.players[1]!.ph = 4.1;
+    g.checkElimination();
+    expect(g.phase).toBe("game-over");
+    expect(g.gameOver?.loserName).toContain("1 队");
+  });
+
+  it("按队算轮：限期惩罚在队内全部成员完成回合后递减", () => {
+    const g = makeGame(4, { teamMode: true, teamSize: 2, seatOrder: [0, 1, 2, 3] });
+    const p0 = g.players[0]!;
+    p0.addPenalty({ id: "mo", defId: "P09", name: "只出金属", effect: "metal-only", duration: "rounds", roundsLeft: 3, acquiredRound: 0 });
+    const fe = allCards.find((c) => c.type === "element" && c.element === "Fe")!; // 金属，metal-only 可打
+    const c0 = allCards.find((c) => c.type === "element" && c.element === "C")!;
+    p0.hand = [fe];
+    g.players[1]!.hand = [c0];
+    const playFor = (idx: number) => {
+      g.board = []; // 模拟轮结束后新化合物，避免跨回合累积触发投票
+      g.currentPlayerIdx = idx;
+      g.phase = "turn-start";
+      g.finishTurnStart();
+      const el = g.players[idx]!.hand.find((c) => c.type === "element" && (idx !== 0 || isMetal(c.element!)))!;
+      const r = g.playCard(el.instanceId);
+      expect(r.ok).toBe(true);
+    };
+    // p0 完成回合：队友 p1 未完成 → 队轮 0，不减
+    playFor(0);
+    expect(g.teamRound(p0)).toBe(0);
+    expect(p0.penalties[0]!.roundsLeft).toBe(3);
+    // p1 完成回合 → 队轮 1
+    playFor(1);
+    expect(g.teamRound(p0)).toBe(1);
+    // p0 再完成一回合 → 递减
+    playFor(0);
+    expect(p0.penalties[0]!.roundsLeft).toBe(2);
   });
 });
