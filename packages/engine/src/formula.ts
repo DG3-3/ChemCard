@@ -1,10 +1,12 @@
 /**
  * 化学式/方程式引擎（FR-3.3）
  *
- * 摆放规则（D-19 默认，待确认）：
- * - 场上为线性牌序，与化学式书写顺序一致（如 Cu₂(OH)₂CO₃ → [Cu][2][O][2][H][2][C][O][3]）。
- * - 数字牌是其「紧邻前方元素」（左侧）的下标；同一元素再次出现时下标累计（O=2+3=5）。
- * - 元素牌可重复打出（视为同一元素继续累计）；无数字时下标按 1 计。
+ * 摆放规则（D-19，已确认）：
+ * - 场上为线性牌序，与化学式书写顺序一致；每个化合物首牌必须是元素牌。
+ * - **数字牌不必紧跟元素**：化合物内数字牌按打出顺序，依次分配给按打出顺序打出的元素
+ *   （第 i 张数字牌 → 第 i 个元素；无数字的元素隐含下标 1）。
+ *   例：Cu 2 O 5 H 2 C 与 Cu O H C 2 5 2 均解析为 {Cu:2, O:5, H:2, C:1}。
+ * - 同一元素在一个化合物中只打一次（D-22）。
  * - 化合物合法性 = 前缀覆盖（D-11）；符号封口需当前化合物与真实化合物精确匹配（D-10）。
  */
 
@@ -43,8 +45,10 @@ export function parseBoard(tokens: BoardToken[]): ParsedBoard {
   let equalsPlayed = false;
   let current: Compound | null = null;
   let side: Compound[] = reactants;
-  /** 待定元素：刚放置、尚未收到数字牌的元素（收不到数字则隐含下标 1） */
-  let pendingElement: string | null = null;
+  /** 当前化合物按打出顺序的元素列表 */
+  let pendingElements: string[] = [];
+  /** 当前化合物已分配的数字数量 */
+  let numberCount = 0;
 
   const startCompound = (): Compound => {
     const c: Compound = {
@@ -52,25 +56,28 @@ export function parseBoard(tokens: BoardToken[]): ParsedBoard {
       cards: [],
       complete: false,
       covered: false,
-      waived: false,
       lastPlayerId: -1,
     };
     side.push(c);
     current = c;
+    pendingElements = [];
+    numberCount = 0;
     return c;
   };
 
-  const flushPending = () => {
-    if (pendingElement !== null && current) {
-      current.composition[pendingElement] = (current.composition[pendingElement] ?? 0) + 1;
-      pendingElement = null;
+  const closeCompound = () => {
+    // 未分配到数字的元素 → 隐含下标 1
+    if (current) {
+      for (const el of pendingElements.slice(numberCount)) {
+        if (current.composition[el] === undefined) current.composition[el] = 1;
+      }
     }
   };
 
   for (const token of tokens) {
     const card = token.card;
     if (card.type === "symbol") {
-      flushPending();
+      closeCompound();
       if (card.symbol === "=") {
         equalsPlayed = true;
         side = products;
@@ -79,33 +86,35 @@ export function parseBoard(tokens: BoardToken[]): ParsedBoard {
         current = null; // '+'
       }
     } else if (card.type === "element") {
-      flushPending();
       if (!current) current = startCompound();
-      pendingElement = card.element!;
+      // D-22：同一元素只打一次
+      if (current.composition[card.element!] !== undefined) {
+        throw new Error("同一元素在一个化合物中只能打一次");
+      }
+      pendingElements.push(card.element!);
       current.cards.push(card);
       current.lastPlayerId = token.playerId;
     } else if (card.type === "number") {
       if (!current) throw new Error("数字牌前无化合物");
-      if (pendingElement === null) throw new Error("数字牌必须紧跟元素牌");
-      current.composition[pendingElement] = (current.composition[pendingElement] ?? 0) + token.value;
-      pendingElement = null;
+      // D-19：第 numberCount 张数字牌分配给第 numberCount 个元素
+      if (numberCount >= pendingElements.length) {
+        throw new Error("数字牌数量超过该化合物的元素数量");
+      }
+      const target = pendingElements[numberCount]!;
+      current.composition[target] = token.value;
+      numberCount++;
       current.cards.push(card);
       current.lastPlayerId = token.playerId;
     }
   }
-  flushPending();
+  closeCompound();
 
   return { reactants, products, equalsPlayed, current, cards: tokens.map((t) => t.card) };
 }
 
-/** 评估化合物合法性状态（complete = 精确匹配；covered = 前缀覆盖；waived 的化合物免化学检查） */
+/** 评估化合物合法性状态（complete = 精确匹配；covered = 前缀覆盖） */
 export function evaluateBoard(parsed: ParsedBoard, ctx: FormulaContext): void {
   for (const c of [...parsed.reactants, ...parsed.products]) {
-    if (c.waived) {
-      c.complete = false;
-      c.covered = true;
-      continue;
-    }
     c.covered = ctx.hasCover(c.composition);
     c.complete = ctx.hasExact(c.composition);
   }
@@ -118,13 +127,21 @@ export function evaluateBoard(parsed: ParsedBoard, ctx: FormulaContext): void {
  */
 export function checkPlay(tokens: BoardToken[], intent: PlayIntent, ctx: FormulaContext): PlayCheck {
   if (intent.kind === "element") {
+    // 元素牌：轮首 / 符号之后 / 任意位置均可摆放（结构上无限制），但同元素只打一次
+    const parsed = parseBoard(tokens);
+    const cur = parsed.current;
+    if (cur && cur.composition[intent.element] !== undefined) {
+      return { ok: false, reason: `元素 ${intent.element} 已在当前化合物中出现过` };
+    }
     return { ok: true };
   }
 
   if (intent.kind === "number") {
-    const prev = tokens[tokens.length - 1];
-    if (!prev || prev.card.type !== "element") {
-      return { ok: false, reason: "数字牌必须紧跟在元素牌之后" };
+    const parsed = parseBoard(tokens);
+    const cur = parsed.current;
+    // 数字数不得超过已打出的元素数（化合物首牌必须是元素，D-19）
+    if (!cur || cur.cards.filter((c) => c.type === "element").length <= cur.cards.filter((c) => c.type === "number").length) {
+      return { ok: false, reason: "数字牌数量超过该化合物的元素数量" };
     }
     if (intent.value > ctx.maxNumber) {
       // 数字上限超限 → 允许落场但触发投票（FR-3.3.4）
@@ -157,6 +174,11 @@ export function compositionAfter(tokens: BoardToken[], intent: PlayIntent): Comp
       ? { card: intent.card, playerId: 0, value: 0 }
       : { card: intent.card, playerId: 0, value: intent.effectiveValue ?? intent.value },
   ];
-  const parsed = parseBoard(all);
-  return parsed.current?.composition ?? null;
+  try {
+    const parsed = parseBoard(all);
+    return parsed.current?.composition ?? null;
+  } catch {
+    // 结构非法（如同元素重复）→ null
+    return null;
+  }
 }

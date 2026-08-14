@@ -74,15 +74,6 @@ export class Player {
   removePenalty(id: string): void {
     this.penalties = this.penalties.filter((p) => p.id !== id);
   }
-  /** 递减限期惩罚轮数，到期移除；返回是否仍有生效的限期惩罚 */
-  tickLimitedPenalties(): void {
-    for (const p of [...this.penalties]) {
-      if (p.duration === "rounds" && p.roundsLeft !== null) {
-        p.roundsLeft--;
-        if (p.roundsLeft <= 0) this.removePenalty(p.id);
-      }
-    }
-  }
 
   // ---- 结算约束（FR-3.6.1/3.6.2） ----
   get canChooseMethod1(): boolean {
@@ -104,5 +95,11 @@ export class Player {
   /** 数字绝对值+1（D-06） */
   numberAdjust(value: number): number {
     return this.hasPenalty("number:+1") ? value + 1 : value;
+  }
+
+  /** 吃到的 pH 增益（受「pH×1.5」持续倍率影响，已确认：对今后所有 pH 生效） */
+  phGain(raw: number): number {
+    const mult = this.hasPenalty("ph:x1.5") ? 1.5 : 1;
+    return Math.round(raw * mult * 100) / 100;
   }
 }

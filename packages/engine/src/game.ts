@@ -24,8 +24,7 @@ import { Market } from "./market";
 import { applyPenalty, settlementPh1 } from "./penalty";
 import { Player, type PenaltyInstance } from "./player";
 import { hashSeed, mulberry32, type RNG } from "./rng";
-import { createVote, castVote as castVoteFn, tryResolve, type VoteSession, type Verdict } from "./vote";
-import type { Card, Composition } from "./types";
+import { createVote, castVote as castVoteFn, tryResolve, type VoteSession, type Verdict } from "./vote";import type { Card, Composition } from "./types";
 
 export type GamePhase = "turn-start" | "play" | "settlement" | "vote" | "game-over";
 
@@ -87,8 +86,8 @@ export class Game {
   vote: VoteSession | null = null;
   gameOver: { loserId: number; loserName: string } | null = null;
   messages: GameMessage[] = [];
-  private voteSeq = 0;
-  private phaseBeforeVote: GamePhase = "play";
+  voteSeq = 0;
+  phaseBeforeVote: GamePhase = "play";
 
   readonly rng: RNG;
 
@@ -192,19 +191,36 @@ export class Game {
     const p = this.currentPlayer;
     if (p.borrowedCard && p.borrowDeadlineRound !== null && this.round > p.borrowDeadlineRound) {
       const borrowed = p.borrowedCard;
-      const ph = p.upgradePh(borrowed.ph);
-      p.ph = Math.round((p.ph + ph) * 100) / 100;
+      const ph = p.phGain(p.upgradePh(borrowed.ph));
+      p.ph += ph;
       this.msg(`市场借牌逾期：${p.name} 的 ${borrowed.name}（pH ${ph}）记入烧杯`, "warning");
-      if (p.borrowSlotIndex !== null) {
-        const rep = this.market.clearReplacement(p.borrowSlotIndex);
-        if (rep) this.discardCard(rep);
-        const nc = this.decks.element.draw(this.rng);
-        if (nc) this.market.refill(p.borrowSlotIndex, nc);
-      }
-      p.borrowedCard = null;
-      p.borrowDeadlineRound = null;
-      p.borrowSlotIndex = null;
+      this.clearBorrow(p);
       this.checkElimination();
+      this.emit();
+    }
+  }
+
+  /**
+   * 统一清理借贷状态：回收市场抵押（弃掉）、市场补牌、清空玩家借牌字段。
+   * 借牌离开手牌的出口：归还（clearBorrow 只清抵押）、逾期、打出、弃牌、强制弃牌。
+   */
+  private clearBorrow(p: Player): void {
+    if (p.borrowSlotIndex !== null) {
+      const rep = this.market.clearReplacement(p.borrowSlotIndex);
+      if (rep) this.discardCard(rep);
+      const nc = this.decks.element.draw(this.rng);
+      if (nc) this.market.refill(p.borrowSlotIndex, nc);
+    }
+    p.borrowedCard = null;
+    p.borrowSlotIndex = null;
+    p.borrowDeadlineRound = null;
+  }
+
+  /** 借牌被打出/弃掉时触发（C2 修复：避免市场瘫痪与逾期重复计 pH） */
+  private onBorrowedCardLeft(p: Player, card: Card): void {
+    if (p.borrowedCard && card.instanceId === p.borrowedCard.instanceId) {
+      this.clearBorrow(p);
+      this.msg(`${p.name} 打出了借来的牌，市场借牌关系解除`, "info");
       this.emit();
     }
   }
@@ -259,15 +275,8 @@ export class Game {
       return { ok: false, reason: "需归还同元素牌或抵用市场牌" };
     }
     this.discardCard(card);
-    if (p.borrowSlotIndex !== null) {
-      const rep = this.market.clearReplacement(p.borrowSlotIndex);
-      if (rep) this.discardCard(rep);
-      const nc = this.decks.element.draw(this.rng);
-      if (nc) this.market.refill(p.borrowSlotIndex, nc);
-    }
-    p.borrowedCard = null;
-    p.borrowDeadlineRound = null;
-    p.borrowSlotIndex = null;
+    // 归还：只清抵押与借牌字段（借走的牌留在手牌，D-23）
+    this.clearBorrow(p);
     this.msg(`${p.name} 归还市场借牌`, "info");
     this.emit();
     return { ok: true };
@@ -289,18 +298,26 @@ export class Game {
     };
   }
 
-  /** 当前玩家的合法出牌选项（仅 clean：可直接打出，不触发投票） */
+  /** 当前玩家的合法出牌选项（clean：不触发投票） */
   legalPlays(): PlayOption[] {
+    return this.allPlayOptions().filter((o) => o.clean).map((o) => ({ ...o, clean: undefined }));
+  }
+
+  /** 当前玩家可冒险打出的牌（结构合法但化学不合法 → 将触发系统投票，FR-3.5.1） */
+  riskyPlays(): PlayOption[] {
+    return this.allPlayOptions().filter((o) => !o.clean).map((o) => ({ ...o, clean: undefined }));
+  }
+
+  private allPlayOptions(): Array<PlayOption & { clean: boolean }> {
     if (this.phase !== "play") return [];
     const p = this.currentPlayer;
-    const options: PlayOption[] = [];
+    const options: Array<PlayOption & { clean: boolean }> = [];
     const seen = new Set<string>();
     const add = (o: PlayOption, clean: boolean) => {
-      if (!clean) return; // D-19 默认：仅提供合法出牌，非法出牌直接拒绝
       const key = `${o.cardId}|${o.kind}|${o.element ?? ""}|${o.value ?? ""}|${o.symbol ?? ""}`;
       if (seen.has(key)) return;
       seen.add(key);
-      options.push(o);
+      options.push({ ...o, clean });
     };
 
     const metalOnly = p.hasPenalty("metal-only");
@@ -359,19 +376,15 @@ export class Game {
     const ctx = this.formulaCtx();
     const structural = checkPlay(tokens, intent, ctx);
     if (!structural.ok) return structural;
-    // D-19 默认（待确认）：系统判不合法 → 直接拒绝出牌（FR-3.3.1「被拒绝」路径），不触发投票
-    if (structural.vote) return { ok: false, reason: structural.reason };
     if (intent.kind === "symbol") return structural;
+    // 数字超上限 → 允许落场并投票（FR-3.3.4）
+    if (structural.vote) return structural;
+    // 化学覆盖判定（FR-3.5.1）：无法凑成真实化合物 → 允许落场并触发全员投票
     const comp = compositionAfter(tokens, intent);
     if (comp === null) return { ok: false, reason: "无法解析化合物" };
     const covered = ctx.hasCover(comp);
-    if (!covered) return { ok: false, reason: "该牌无法凑成真实化合物" };
+    if (!covered) return { ok: true, vote: true, reason: "该牌无法凑成真实化合物" };
     return { ok: true };
-  }
-
-  private currentCompoundWaived(): boolean {
-    // 设计调整后不再使用豁免机制，保留为空实现以防后续回退
-    return false;
   }
 
   /** 出牌（结构合法即接受；化学不合法触发系统投票 FR-3.5.1） */
@@ -410,12 +423,18 @@ export class Game {
     if (!check.ok) return { ok: false, reason: check.reason ?? "出牌不合法" };
 
     p.removeCard(card.instanceId);
+    this.onBorrowedCardLeft(p, card);
     const value = intent.kind === "number" ? (intent.effectiveValue ?? intent.value) : 0;
     this.board.push({ card, playerId: p.id, value });
     const asText = intent.kind === "element" && intent.element !== card.element ? `（作为${intent.element}）` : "";
     this.msg(`${p.name} 打出 ${card.name}${asText}`, "info");
 
-    this.afterPlay();
+    if (check.vote) {
+      // 系统判不合法 → 允许落场并触发全员投票（FR-3.5.1）
+      this.startVote("system", p.id, check.reason ?? "化学式不合法", [card.instanceId]);
+    } else {
+      this.afterPlay();
+    }
     this.emit();
     return { ok: true };
   }
@@ -427,6 +446,7 @@ export class Game {
       this.endRound(this.currentPlayerIdx, "complete");
       return;
     }
+    this.tickHolderPenalties(this.currentPlayer); // I1：限期惩罚按持有者完整回合递减
     this.replenish(this.currentPlayer);
     this.nextTurn();
   }
@@ -457,40 +477,52 @@ export class Game {
     if (method === 1) {
       const elementCards = this.board.filter((t) => t.card.type === "element").map((t) => t.card);
       const ph = settlementPh1(p, elementCards);
-      p.ph = Math.round((p.ph + ph) * 100) / 100;
-      this.msg(`${p.name} 结算方式一：pH +${ph}（${p.ph}/${p.beakerCapacity}）`, "warning");
+      p.ph += p.phGain(ph); // 受 pH×1.5 持续倍率影响
+      this.msg(`${p.name} 结算方式一：pH +${p.phGain(ph)}（${p.ph.toFixed(2)}/${p.beakerCapacity}）`, "warning");
     } else {
-      if (!discardCardId) return { ok: false, reason: "方式二需指定弃牌" };
-      const discarded = p.removeCard(discardCardId);
-      if (!discarded) return { ok: false, reason: "手牌中没有该弃牌" };
-      this.discardCard(discarded);
-      if (discarded.type === "element" || discarded.type === "number" || discarded.type === "symbol") {
-        this.drawToHand(p, discarded.type);
+      if (discardCardId) {
+        const discarded = p.removeCard(discardCardId);
+        if (!discarded) return { ok: false, reason: "手牌中没有该弃牌" };
+        this.discardCard(discarded);
+        this.onBorrowedCardLeft(p, discarded);
+        if (discarded.type === "element" || discarded.type === "number" || discarded.type === "symbol") {
+          this.drawToHand(p, discarded.type);
+        }
+      } else if (p.hand.length > 0) {
+        // 未指定弃牌：自动取手牌第一张
+        const discarded = p.hand[0]!;
+        p.removeCard(discarded.instanceId);
+        this.discardCard(discarded);
+        this.onBorrowedCardLeft(p, discarded);
+        if (discarded.type === "element" || discarded.type === "number" || discarded.type === "symbol") {
+          this.drawToHand(p, discarded.type);
+        }
       }
+      // 空手牌时方式二退化为只吃粉牌（I2 修复）
       this.applyPink(p);
     }
 
     this.checkElimination();
-    if (!this.gameOver) this.endRound(this.currentPlayerIdx, "settlement");
+    if (!this.gameOver) {
+      this.tickHolderPenalties(p); // I1：结算同样按持有者回合递减
+      this.endRound(this.currentPlayerIdx, "settlement");
+    }
     this.emit();
     return { ok: true };
   }
 
-  private applyPink(p: Player): void {
+  private applyPink(p: Player, depth = 0): void {
+    if (depth > 6) return; // 防无限连锁（摸两张→摸两张…）
     const pink = this.decks.penalty.draw(this.rng);
     if (!pink) return;
-    applyPenalty(p, pink);
-    const last = p.penalties[p.penalties.length - 1];
-    if (last) last.acquiredRound = this.round;
-    // G-02 默认（待确认）：「摸两张」立即补 1 元素 + 1 数字
-    if (pink.effect === "draw2") {
-      let drawn = 0;
-      for (const t of ["element", "number"] as const) {
-        if (this.drawToHand(p, t)) drawn++;
-      }
-      this.msg(`${p.name} 摸两张：补充 ${drawn} 张`, "info");
-    }
+    const rec = applyPenalty(p, pink);
+    if (rec) rec.acquiredRound = this.round; // M2：只标注本次粉牌创建的记录
     this.msg(`${p.name} 执行粉牌「${pink.name}」`, "warning");
+    // 已确认：「摸两张」= 再摸两张惩罚牌
+    if (pink.effect === "draw2") {
+      this.applyPink(p, depth + 1);
+      this.applyPink(p, depth + 1);
+    }
   }
 
   // ---- 投票（FR-3.5） ----
@@ -525,6 +557,7 @@ export class Game {
 
   castVote(playerId: number, verdict: Verdict): { ok: boolean; reason?: string } {
     if (this.phase !== "vote" || !this.vote) return { ok: false, reason: "当前无进行中的投票" };
+    if (playerId < 0 || playerId >= this.players.length) return { ok: false, reason: "无效的玩家编号" };
     castVoteFn(this.vote, playerId, verdict);
     this.tick();
     this.emit();
@@ -538,23 +571,38 @@ export class Game {
 
     if (result === "continue") {
       this.msg("投票结果：可继续", "info");
+      if (session.trigger === "system") {
+        // 出牌成立 → 继续回合后续流程（补牌/轮转）
+        this.afterPlay();
+      } else {
+        this.phase = this.phaseBeforeVote === "settlement" ? "play" : this.phaseBeforeVote;
+      }
     } else {
-      // 判不合理：被质疑者强制结算方式二（吃粉牌，FR-3.5.4）；场上状态保留（D-19 默认）
+      // 判不合理（FR-3.5.4）：回滚被质疑的出牌 + 被质疑者强制结算方式二
       this.msg(`投票结果：不合理 —— ${target.name} 执行结算方式二（吃粉牌）`, "warning");
+      for (const cid of session.rollbackCardIds) {
+        const idx = this.board.findIndex((t) => t.card.instanceId === cid);
+        if (idx >= 0) {
+          const [token] = this.board.splice(idx, 1);
+          if (token) target.hand.push(token.card);
+        }
+      }
       const discard = target.hand[0];
       if (discard) {
         target.removeCard(discard.instanceId);
         this.discardCard(discard);
+        this.onBorrowedCardLeft(target, discard);
         if (discard.type === "element" || discard.type === "number" || discard.type === "symbol") {
           this.drawToHand(target, discard.type);
         }
-        this.applyPink(target);
       }
+      // 空手牌时强制方式二退化为只吃粉牌（I2 修复）
+      this.applyPink(target);
       this.checkElimination();
       if (this.gameOver) return;
+      // 系统投票：被质疑者继续完成回合（出牌阶段）；玩家质疑：回到质疑前阶段
+      this.phase = session.trigger === "system" ? "play" : this.phaseBeforeVote === "settlement" ? "play" : this.phaseBeforeVote;
     }
-    // 回到质疑前阶段
-    this.phase = this.phaseBeforeVote === "settlement" ? "play" : this.phaseBeforeVote;
     this.emit();
   }
 
@@ -590,6 +638,16 @@ export class Game {
     this.checkTurnStart();
   }
 
+  /** 限期惩罚（只出金属/只出数字等）按持有者完整回合递减（G-06）；当轮新获得的跳过 */
+  private tickHolderPenalties(p: Player): void {
+    for (const pen of [...p.penalties]) {
+      if (pen.duration === "rounds" && pen.acquiredRound < this.round) {
+        pen.roundsLeft = (pen.roundsLeft ?? 3) - 1;
+        if (pen.roundsLeft! <= 0) p.removePenalty(pen.id);
+      }
+    }
+  }
+
   private boardCompleteEquation(): boolean {
     const parsed = parseBoard(this.board);
     evaluateBoard(parsed, this.formulaCtx());
@@ -605,8 +663,6 @@ export class Game {
     this.round++;
     this.starterIdx = (endPlayerIdx + 1) % this.players.length;
     this.currentPlayerIdx = this.starterIdx;
-    // 限期惩罚按轮递减（G-06 默认）
-    for (const p of this.players) p.tickLimitedPenalties();
     this.phase = "turn-start";
     this.msg(`——— 第 ${this.round} 轮开始（开局者：${this.currentPlayer.name}）———`, "info");
     this.checkTurnStart();

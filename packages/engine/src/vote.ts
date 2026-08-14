@@ -49,6 +49,7 @@ export function createVote(
 
 export function castVote(session: VoteSession, playerId: number, verdict: Verdict): void {
   if (session.resolved) return;
+  if (playerId < 0 || playerId >= session.voted.length) return; // M4：越界拒绝
   if (session.voted[playerId]) return;
   session.voted[playerId] = true;
   session.verdicts[playerId] = verdict;

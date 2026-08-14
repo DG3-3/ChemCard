@@ -3,6 +3,7 @@ import { Game, type GamePhase } from "../src/game";
 import { CompoundIndex, type CompoundIndexData } from "../src/compounds";
 import { loadCards } from "../src/cards";
 import { standardPreset } from "../src/config";
+import { serializeGame, deserializeGame } from "../src/save";
 import cardsData from "../../../data/cards.json";
 import type { CardDataFile } from "../src/types";
 const cardData = cardsData as CardDataFile;
@@ -211,6 +212,90 @@ describe("技能/组队/AI 为二期占位", () => {
   });
 });
 
+describe("系统判不合法 → 落场+投票（FR-3.5.1 / D-20 已确认）", () => {
+  function setupVote(g: Game): { el: Card; n3: Card } {
+    const p0 = g.players[0]!;
+    const el = allCards.find((c) => c.type === "element" && c.element === "Cu")!;
+    const n3 = allCards.find((c) => c.type === "number" && c.value === 3)!;
+    // 直接构造：p0 回合出牌阶段，场上已有元素牌
+    g.board = [{ card: el, playerId: 0, value: 0 }];
+    g.currentPlayerIdx = 0;
+    g.phase = "play";
+    p0.hand = [n3];
+    return { el, n3 };
+  }
+
+  it("数字超上限：允许落场并触发投票；可继续则出牌成立", () => {
+    const g = makeGame(2, { maxNumber: 2 });
+    const { n3 } = setupVote(g);
+    const r = g.playCard(n3.instanceId); // 3 > 上限 2 → 投票
+    expect(r.ok).toBe(true);
+    expect(g.phase).toBe("vote");
+    g.castVote(0, "continue");
+    g.castVote(1, "continue");
+    expect(g.phase).toBe("turn-start"); // 出牌成立，补牌后轮到下一位
+    expect(g.board.map((t) => t.card.instanceId)).toContain(n3.instanceId);
+  });
+
+  it("判不合理：回滚出牌 + 被质疑者强制吃粉牌", () => {
+    const g = makeGame(2, { maxNumber: 2 });
+    const { n3 } = setupVote(g);
+    const p0 = g.players[0]!;
+    g.playCard(n3.instanceId);
+    expect(g.phase).toBe("vote");
+    g.castVote(0, "unreasonable");
+    g.castVote(1, "unreasonable");
+    expect(g.phase).toBe("play"); // 回滚后继续出牌阶段
+    expect(g.board.map((t) => t.card.instanceId)).not.toContain(n3.instanceId); // 出牌被回滚
+    expect(p0.penalties.length).toBeGreaterThan(0); // 吃了粉牌（强制方式二，自动弃 hand[0]）
+    expect(p0.hand).toHaveLength(1); // 弃1补1后仍有一张
+  });
+});
+
+describe("pH×1.5 持续倍率（已确认）", () => {
+  it("对所有 pH 增益生效", () => {
+    const g = makeGame(2);
+    const p = g.players[0]!;
+    p.addPenalty({ id: "px", defId: "P04", name: "pH×1.5", effect: "ph:x1.5", duration: "permanent", roundsLeft: null, acquiredRound: 1 });
+    expect(p.phGain(1.0)).toBe(1.5);
+    expect(p.phGain(0.2)).toBe(0.3);
+    expect(p.phGain(0.05)).toBe(0.08); // 四舍五入保留 2 位
+  });
+
+  it("结算方式一计入倍率", () => {
+    const g = makeGame(2);
+    g.finishTurnStart();
+    const p0 = g.currentPlayer;
+    setHand(g, 0, []);
+    const hCard = defToCard({ id: "E-H", type: "element", name: "H", count: 1, ph: 0.1 }, "E-H-x");
+    g.board = [{ card: hCard, playerId: 1, value: 0 }];
+    p0.addPenalty({ id: "px", defId: "P04", name: "pH×1.5", effect: "ph:x1.5", duration: "permanent", roundsLeft: null, acquiredRound: 1 });
+    g.cannotPlay();
+    const before = p0.ph;
+    g.settle(1);
+    expect(p0.ph).toBeCloseTo(before + 0.15); // 0.1 × 1.5
+  });
+});
+
+describe("摸两张 = 再摸两张粉牌（已确认）", () => {
+  it("结算方式二触发 draw2 时再摸两张惩罚牌", () => {
+    const g = makeGame(2);
+    g.finishTurnStart();
+    const p0 = g.currentPlayer;
+    const sym = p0.cardsOfType("symbol")[0]!;
+    setHand(g, 0, [sym]);
+    const draw2 = allCards.find((c) => c.effect === "draw2")!;
+    const heavy = allCards.find((c) => c.effect === "heavy")!;
+    // Deck.draw 从队尾弹出：先抽到 draw2（触发再摸两张），再抽到 heavy
+    g.decks.penalty.pile = [heavy, draw2];
+    g.decks.penalty.discard = [];
+    g.cannotPlay();
+    g.settle(2, sym.instanceId);
+    expect(p0.hasPenalty("heavy")).toBe(true); // draw2 后再摸到的粉牌被执行
+    expect(g.decks.penalty.remaining).toBe(0); // 两张粉牌都消耗
+  });
+});
+
 describe("完整对局冒烟（验收 1）", () => {
   it("模拟若干回合不死循环", () => {
     const g = makeGame(2);
@@ -253,5 +338,133 @@ describe("阶段类型", () => {
     const g = makeGame(2);
     const valid: GamePhase[] = ["turn-start", "play", "settlement", "vote", "game-over"];
     expect(valid).toContain(g.phase);
+  });
+});
+
+describe("评审修复回归", () => {
+  it("C1: 投票中存档读档可继续投票（不死锁）", () => {
+    const g = makeGame(2);
+    g.finishTurnStart();
+    g.playCard(g.currentPlayer.cardsOfType("element")[0]!.instanceId);
+    g.finishTurnStart();
+    g.challenge();
+    expect(g.phase).toBe("vote");
+    const json = serializeGame(g);
+    const loaded = deserializeGame(json, cardData, index);
+    expect(loaded.ok).toBe(true);
+    if (!loaded.ok) return;
+    const g2 = loaded.game;
+    expect(g2.phase).toBe("vote");
+    expect(g2.vote).toBeTruthy();
+    g2.castVote(0, "continue");
+    g2.castVote(1, "continue");
+    expect(g2.phase).not.toBe("vote");
+  });
+
+  it("C1b: 载入 phase=vote 但缺投票会话的存档被拒绝", () => {
+    const g = makeGame(2);
+    const json = serializeGame(g).replace(/"phase":"turn-start"/, '"phase":"vote"');
+    const loaded = deserializeGame(json, cardData, index);
+    expect(loaded.ok).toBe(false);
+  });
+
+  it("C2: 打出借来的牌后借贷解除、市场补牌、不再逾期计 pH", () => {
+    const g = makeGame(2);
+    const p0 = g.players[0]!;
+    const pledge = p0.cardsOfType("element")[0]!;
+    g.borrow(0, pledge.instanceId);
+    const borrowed = p0.borrowedCard!;
+    g.finishTurnStart();
+    g.currentPlayerIdx = 0;
+    g.phase = "play";
+    const r = g.playCard(borrowed.instanceId);
+    expect(r.ok).toBe(true);
+    expect(p0.borrowedCard).toBeNull();
+    expect(g.market.slots[0]!.card).toBeTruthy(); // 市场已补牌
+    expect(g.canEnterMarket()).toBe(true);
+    const before = p0.ph;
+    g.round = 99;
+    g.phase = "turn-start";
+    g.checkTurnStart();
+    expect(p0.ph).toBe(before); // 不再重复计 pH
+  });
+
+  it("I1: 限期惩罚按持有者完整回合递减（当轮获取不计）", () => {
+    const g = makeGame(2);
+    const p0 = g.players[0]!;
+    p0.addPenalty({ id: "mo", defId: "P09", name: "只出金属", effect: "metal-only", duration: "rounds", roundsLeft: 3, acquiredRound: g.round });
+    // 第 1 轮 p0 回合：打出金属牌（Fe）结束回合
+    const fe = allCards.find((c) => c.type === "element" && c.element === "Fe")!;
+    p0.hand = [fe];
+    g.finishTurnStart();
+    g.playCard(fe.instanceId);
+    expect(p0.penalties[0]!.roundsLeft).toBe(3); // 当轮获取不减
+    // 第 2 轮 p0 回合：再打一张金属牌 → 减 1
+    g.round = 2;
+    g.currentPlayerIdx = 0;
+    g.board = [];
+    g.phase = "turn-start";
+    const cu = allCards.find((c) => c.type === "element" && c.element === "Cu")!;
+    p0.hand = [cu];
+    g.finishTurnStart();
+    g.playCard(cu.instanceId);
+    expect(p0.penalties[0]!.roundsLeft).toBe(2);
+  });
+
+  it("I2: 空手牌 + 只摸惩罚（只能方式二）可完成结算", () => {
+    const g = makeGame(2);
+    const p0 = g.players[0]!;
+    p0.addPenalty({ id: "po", defId: "P13", name: "只摸惩罚", effect: "pink-only", duration: "permanent", roundsLeft: null, acquiredRound: 1 });
+    g.finishTurnStart();
+    p0.hand = [];
+    const opts = g.settlementOptions();
+    expect(opts).toEqual({ method1: false, method2: true });
+    g.cannotPlay();
+    const r = g.settle(2); // 不指定弃牌（手牌为空）
+    expect(r.ok).toBe(true);
+    expect(p0.penalties.length).toBeGreaterThan(0); // 吃了粉牌
+  });
+
+  it("D-26: 降级烧杯后 pH ≥ 新容量立即淘汰", () => {
+    const g = makeGame(2);
+    const p0 = g.players[0]!;
+    p0.ph = 3.0;
+    g.finishTurnStart();
+    const sym = p0.cardsOfType("symbol")[0]!;
+    p0.hand = [sym];
+    const beaker = allCards.find((c) => c.effect === "beaker:-1")!;
+    g.decks.penalty.pile = [beaker];
+    g.decks.penalty.discard = [];
+    g.cannotPlay();
+    g.settle(2, sym.instanceId);
+    expect(p0.beakerCapacity).toBe(3);
+    expect(g.phase).toBe("game-over");
+    expect(g.gameOver?.loserId).toBe(0);
+  });
+
+  it("FR-3.5.5: 投票超时未投视为弃权（平局→可继续）", () => {
+    const g = makeGame(2);
+    g.finishTurnStart();
+    g.playCard(g.currentPlayer.cardsOfType("element")[0]!.instanceId);
+    g.finishTurnStart();
+    g.challenge();
+    expect(g.phase).toBe("vote");
+    g.castVote(0, "unreasonable");
+    g.tick(Date.now() + 100_000); // 注入超时
+    expect(g.phase).not.toBe("vote");
+  });
+
+  it("D-17: 牌堆抽空自动洗回弃牌堆", () => {
+    const g = makeGame(2);
+    const deck = g.decks.element;
+    const [a, b, ...rest] = deck.pile;
+    deck.pile = [a!, b!];
+    const c1 = deck.draw(g.rng);
+    expect(c1).toBeTruthy();
+    deck.pile = [];
+    deck.discard = rest.slice(0, 3);
+    const c2 = deck.draw(g.rng);
+    expect(c2).toBeTruthy(); // 洗回弃牌堆
+    expect(deck.remaining + deck.discardCount).toBe(2); // 洗回的 3 张中已抽 1 张
   });
 });

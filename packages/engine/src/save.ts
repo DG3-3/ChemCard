@@ -7,6 +7,7 @@ import { CompoundIndex } from "./compounds";
 import type { GameConfig } from "./config";
 import { Game, type Snapshot } from "./game";
 import { loadCards, validateCardData } from "./cards";
+import { createVote, type Verdict } from "./vote";
 import type { Card, CardDataFile } from "./types";
 
 export interface SaveStorage {
@@ -52,6 +53,20 @@ export interface SaveData {
   currentPlayerIdx: number;
   starterIdx: number;
   phase: string;
+  voteSeq: number;
+  phaseBeforeVote: string;
+  /** 进行中的投票会话（无则为 null；C1 修复：投票中存档/读档不再死锁） */
+  vote: {
+    id: number;
+    trigger: "system" | "player";
+    targetPlayerId: number;
+    description: string;
+    voted: boolean[];
+    verdicts: (Verdict | null)[];
+    deadline: number;
+    resolved: boolean;
+    rollbackCardIds: string[];
+  } | null;
   /** instanceId → 状态（手牌/牌堆/场上/市场） */
   deckPiles: Record<string, string[]>;
   deckDiscards: Record<string, string[]>;
@@ -96,6 +111,21 @@ export function serializeGame(game: Game): string {
     currentPlayerIdx: game.currentPlayerIdx,
     starterIdx: game.starterIdx,
     phase: game.phase,
+    voteSeq: game.voteSeq,
+    phaseBeforeVote: game.phaseBeforeVote,
+    vote: game.vote
+      ? {
+          id: game.vote.id,
+          trigger: game.vote.trigger,
+          targetPlayerId: game.vote.targetPlayerId,
+          description: game.vote.description,
+          voted: [...game.vote.voted],
+          verdicts: [...game.vote.verdicts],
+          deadline: game.vote.deadline,
+          resolved: game.vote.resolved,
+          rollbackCardIds: [...game.vote.rollbackCardIds],
+        }
+      : null,
     deckPiles: {
       element: game.decks.element.pile.map(idOf).filter(Boolean) as string[],
       number: game.decks.number.pile.map(idOf).filter(Boolean) as string[],
@@ -153,7 +183,13 @@ export function deserializeGame(
 
   const cards = loadCards(cardData);
   const cardById = new Map(cards.map((c) => [c.instanceId, c]));
-  const find = (id: string | null): Card | null => (id ? cardById.get(id) ?? null : null);
+  let missing = 0;
+  const find = (id: string | null): Card | null => {
+    if (id === null) return null;
+    const c = cardById.get(id);
+    if (!c) missing++; // M3：数据不兼容时不再静默丢卡
+    return c ?? null;
+  };
 
   // 重建对局（不洗牌、不发牌，直接恢复状态）
   const game = new Game(parsed.config, { cards, compoundIndex }, parsed.config.seed);
@@ -162,6 +198,33 @@ export function deserializeGame(
   game.starterIdx = parsed.starterIdx;
   game.phase = parsed.phase as Snapshot["phase"];
   game.gameOver = parsed.gameOver;
+  game.voteSeq = parsed.voteSeq ?? 0;
+  game.phaseBeforeVote = (parsed.phaseBeforeVote as Snapshot["phase"]) ?? "play";
+
+  // C1：phase 与 vote 一致性校验（vote 阶段必须有可恢复的投票会话）
+  if (game.phase === "vote" && !parsed.vote) {
+    return { ok: false, error: "存档损坏：投票阶段的存档缺少投票会话" };
+  }
+  if (game.phase !== "vote" && parsed.vote) {
+    return { ok: false, error: "存档损坏：非投票阶段的存档包含投票会话" };
+  }
+  if (parsed.vote) {
+    const v = createVote(
+      parsed.vote.id,
+      game.players.length,
+      parsed.vote.trigger,
+      parsed.vote.targetPlayerId,
+      parsed.vote.description,
+      1,
+      parsed.vote.deadline,
+      parsed.vote.rollbackCardIds ?? [],
+    );
+    v.voted = [...parsed.vote.voted];
+    v.verdicts = [...parsed.vote.verdicts];
+    v.deadline = parsed.vote.deadline;
+    v.resolved = parsed.vote.resolved ?? false;
+    game.vote = v;
+  }
 
   for (const type of ["element", "number", "symbol", "penalty"] as const) {
     game.decks[type].pile = (parsed.deckPiles[type] ?? []).map(find).filter(Boolean) as Card[];
@@ -187,6 +250,10 @@ export function deserializeGame(
     p.borrowSlotIndex = sp.borrowSlotIndex;
     p.borrowDeadlineRound = sp.borrowDeadlineRound;
   });
+
+  if (missing > 0) {
+    return { ok: false, error: `存档引用了 ${missing} 张当前卡牌数据中不存在的牌（数据版本不兼容）` };
+  }
 
   return { ok: true, game };
 }

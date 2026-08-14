@@ -15,8 +15,8 @@ const currentHand = computed(() => {
 
 function confirmMethod2() {
   if (!discardId.value && currentHand.value.length > 0) discardId.value = currentHand.value[0]!.instanceId;
-  if (!discardId.value) return;
-  store.settle(2, discardId.value);
+  // 空手牌：方式二退化为只吃粉牌（引擎支持，I2 修复）
+  store.settle(2, discardId.value ?? undefined);
 }
 </script>
 
@@ -38,7 +38,8 @@ function confirmMethod2() {
       <p v-if="!opts.method1 && opts.method2" class="dim">持「只摸惩罚」：仅可选方式二</p>
       <p v-if="opts.method1 && !opts.method2" class="dim">持「不摸惩罚」：仅可选方式一</p>
       <template v-if="opts.method2">
-        <p class="dim">选择要弃的牌（默认第一张）：</p>
+        <p v-if="currentHand.length" class="dim">选择要弃的牌（默认第一张）：</p>
+        <p v-else class="dim">手牌为空：方式二将只吃粉牌（不弃不补）</p>
         <div class="hand">
           <div v-for="card in currentHand" :key="card.instanceId" class="hand-card" :class="{ chosen: discardId === card.instanceId }" @click="discardId = discardId === card.instanceId ? null : card.instanceId">
             <CardView :card="card" />

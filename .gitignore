@@ -3,4 +3,4 @@ dist/
 *.log
 .DS_Store
 *.tsbuildinfo
-docs/DECISIONS.md
+AGENTS.md

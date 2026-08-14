@@ -73,8 +73,6 @@ export interface Compound {
   complete: boolean;
   /** 是否可被某真实化合物前缀覆盖 */
   covered: boolean;
-  /** 是否已被投票豁免（不再触发化学校验） */
-  waived: boolean;
   /** 创建/最后一张牌由谁打出 */
   lastPlayerId: number;
 }

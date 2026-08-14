@@ -18,6 +18,10 @@ const plays = computed<PlayOption[]>(() => {
   void store.snap;
   return store.game?.legalPlays() ?? [];
 });
+const risky = computed<PlayOption[]>(() => {
+  void store.snap;
+  return store.game?.riskyPlays() ?? [];
+});
 
 const selectedCard = computed<Card | null>(() => {
   const s = snap.value;
@@ -29,11 +33,16 @@ const optionsForSelected = computed<PlayOption[]>(() => {
   if (!selectedCard.value) return [];
   return plays.value.filter((p) => p.cardId === selectedCard.value!.instanceId);
 });
+const riskyForSelected = computed<PlayOption[]>(() => {
+  if (!selectedCard.value) return [];
+  return risky.value.filter((p) => p.cardId === selectedCard.value!.instanceId);
+});
 
 function selectCard(card: Card) {
   if (snap.value?.phase !== "play") return;
   const opts = plays.value.filter((p) => p.cardId === card.instanceId);
-  if (opts.length === 0) return;
+  const riskyOpts = risky.value.filter((p) => p.cardId === card.instanceId);
+  if (opts.length === 0 && riskyOpts.length === 0) return;
   selectedCardId.value = card.instanceId === selectedCardId.value ? null : card.instanceId;
 }
 
@@ -166,12 +175,18 @@ const voteCountdown = computed(() => {
         </div>
 
         <!-- 出牌选项 -->
-        <div v-if="selectedCard && optionsForSelected.length" class="play-options">
+        <div v-if="selectedCard && (optionsForSelected.length || riskyForSelected.length)" class="play-options">
           <span>「{{ selectedCard.name }}」怎么出：</span>
-          <button v-for="(o, i) in optionsForSelected" :key="i" @click="doPlay(o)">
+          <button v-for="(o, i) in optionsForSelected" :key="'c' + i" @click="doPlay(o)">
             <template v-if="o.kind === 'element'">作为 {{ o.element }}（pH {{ selectedCard.ph }}）</template>
             <template v-else-if="o.kind === 'number'">数字 {{ o.value }}</template>
             <template v-else>符号 {{ o.symbol }}</template>
+          </button>
+          <button v-for="(o, i) in riskyForSelected" :key="'r' + i" class="risky" @click="doPlay(o)">
+            <template v-if="o.kind === 'element'">冒险：作为 {{ o.element }}</template>
+            <template v-else-if="o.kind === 'number'">冒险：数字 {{ o.value }}</template>
+            <template v-else>冒险：符号 {{ o.symbol }}</template>
+            <span class="risk-tag">将投票</span>
           </button>
         </div>
 
@@ -180,7 +195,7 @@ const voteCountdown = computed(() => {
           <h3>{{ snap.players[snap.currentPlayerIdx]?.name }} 的手牌</h3>
           <div class="hand">
             <div v-for="card in snap.players[snap.currentPlayerIdx]?.hand" :key="card.instanceId" class="hand-card" @click="selectCard(card)">
-              <CardView :card="card" :selected="selectedCardId === card.instanceId" :dimmed="!plays.some((p) => p.cardId === card.instanceId)" />
+              <CardView :card="card" :selected="selectedCardId === card.instanceId" :dimmed="!plays.some((p) => p.cardId === card.instanceId) && !risky.some((p) => p.cardId === card.instanceId)" />
               <div v-if="marketAction === 'borrow' && canBorrow" class="hand-action" @click.stop="pickPledge(card)">抵押</div>
               <div v-else-if="marketAction === 'return' && canReturn" class="hand-action" @click.stop="doReturn(card)">归还</div>
             </div>
@@ -361,6 +376,15 @@ const voteCountdown = computed(() => {
   padding: 8px;
   margin-bottom: 8px;
   font-size: 13px;
+}
+.play-options button.risky {
+  background: #6e2f3d;
+  border: 1px dashed var(--danger);
+}
+.risk-tag {
+  margin-left: 4px;
+  font-size: 10px;
+  color: #ffb3b3;
 }
 .hand-wrap {
   margin-top: 4px;
