@@ -1,14 +1,33 @@
 :root {
-  --bg: #14212e;
-  --panel: #1f3b5c;
-  --panel-light: #2a4d76;
-  --accent: #7fc7ff;
-  --warn: #ffb347;
-  --danger: #ff6b6b;
+  /* 基底：暗室墨黑（实验室灯下） */
+  --bg: #0b1117;
+  --panel: #141f2b;
+  --panel-2: #1b2a3a;
+  --line: #26384c;
+  --ink: #e9f1f8;
+  --ink-dim: #8ba1b8;
+  --ink-faint: #5d7289;
+
+  /* pH 指示剂色阶：碱青(操作) → 中性绿(安全) → 酸橙(警告) → 淘汰红 → 强碱紫(永久惩罚)
+     游戏语义：pH 越高越接近淘汰，故"满"端为红 */
+  --alkali: #6cd9f0;
+  --neutral: #a6e3a1;
+  --acid: #ff8a5c;
+  --violet: #b48bf2;
+  --danger: #ff5d6c;
+
+  /* 兼容别名（旧组件引用） */
+  --accent: #6cd9f0;
   --ok: #7be0a3;
-  --text: #e8eef5;
-  --text-dim: #9fb2c6;
-  font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", "WenQuanYi Micro Hei", sans-serif;
+  --warn: #ff8a5c;
+  --text: #e9f1f8;
+  --text-dim: #8ba1b8;
+  --panel-light: #263a50;
+
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", "Consolas", "Liberation Mono", monospace;
+  --sans: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", "WenQuanYi Micro Hei", sans-serif;
+
+  font-family: var(--sans);
 }
 
 * {
@@ -20,7 +39,10 @@ body {
   margin: 0;
   padding: 0;
   background: var(--bg);
-  color: var(--text);
+  background-image: radial-gradient(1200px 600px at 70% -10%, #101c2a 0%, transparent 60%),
+    radial-gradient(900px 500px at 10% 110%, #0f1a26 0%, transparent 55%);
+  background-attachment: fixed;
+  color: var(--ink);
   height: 100%;
 }
 
@@ -31,31 +53,67 @@ body {
 button {
   font-family: inherit;
   cursor: pointer;
-  border: none;
-  border-radius: 6px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
   padding: 8px 14px;
-  background: var(--panel-light);
-  color: var(--text);
+  background: var(--panel-2);
+  color: var(--ink);
   font-size: 14px;
-  transition: filter 0.15s;
+  transition: filter 0.15s, border-color 0.15s, transform 0.1s;
 }
 button:hover:not(:disabled) {
-  filter: brightness(1.2);
+  filter: brightness(1.25);
+  border-color: var(--alkali);
+}
+button:active:not(:disabled) {
+  transform: translateY(1px);
 }
 button:disabled {
   opacity: 0.4;
   cursor: not-allowed;
 }
 button.primary {
-  background: var(--accent);
-  color: #0b2233;
+  background: linear-gradient(160deg, #7fdcef, #4db8d4);
+  color: #08222e;
   font-weight: 700;
+  border-color: transparent;
 }
 button.danger {
-  background: var(--danger);
+  background: linear-gradient(160deg, #ff7d8a, #e6485a);
   color: #fff;
+  border-color: transparent;
 }
 button.ghost {
   background: transparent;
-  border: 1px solid var(--panel-light);
+  border-color: var(--line);
+}
+button.sm {
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+input,
+select {
+  background: var(--bg);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 6px 10px;
+  font-size: 14px;
+  font-family: inherit;
+}
+input:focus-visible,
+select:focus-visible,
+button:focus-visible {
+  outline: 2px solid var(--alkali);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+    animation: none !important;
+  }
 }

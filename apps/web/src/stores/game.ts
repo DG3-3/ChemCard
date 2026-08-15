@@ -21,6 +21,10 @@ const cardErrors = validateCardData(CARD_DATA);
 
 export type Screen = "menu" | "setup" | "game";
 
+/** 存档上限（issue：#6）：自动存档 1 个 + 手动 ≤3 个 */
+export const AUTO_SAVE = "自动存档";
+export const MAX_MANUAL_SAVES = 3;
+
 export const useGameStore = defineStore("game", {
   state: () => ({
     screen: "menu" as Screen,
@@ -32,6 +36,10 @@ export const useGameStore = defineStore("game", {
     tickTimer: null as ReturnType<typeof setInterval> | null,
     /** 自动整理手牌（排序显示，不影响引擎手牌顺序）；默认开，localStorage 持久化 */
     sortHand: localStorage.getItem("chemcard-sorthand") !== "0",
+    /** 当前操作视角玩家（默认当前回合玩家；点击右侧玩家切换，不改变出牌顺序，issue：#7） */
+    viewPlayerId: 0,
+    /** 是否手动锁定视角（锁定后回合轮转不跟随） */
+    viewPinned: false,
   }),
   actions: {
     init() {
@@ -44,6 +52,17 @@ export const useGameStore = defineStore("game", {
       this.screen = screen;
     },
 
+    /** 切换操作视角玩家（issue：#7） */
+    setView(playerId: number) {
+      this.viewPlayerId = playerId;
+      this.viewPinned = true;
+    },
+    /** 回到当前回合玩家视角 */
+    resetView() {
+      this.viewPinned = false;
+      this.viewPlayerId = this.snap?.currentPlayerIdx ?? 0;
+    },
+
     toggleSortHand() {
       this.sortHand = !this.sortHand;
       localStorage.setItem("chemcard-sorthand", this.sortHand ? "1" : "0");
@@ -54,10 +73,14 @@ export const useGameStore = defineStore("game", {
       const game = new Game(cfg, { cards: allCards, compoundIndex });
       game.onChange(() => {
         this.snap = game.snapshot();
+        // 视角未锁定时跟随当前回合玩家
+        if (!this.viewPinned && this.snap) this.viewPlayerId = this.snap.currentPlayerIdx;
       });
       game.start();
       this.game = game;
       this.snap = game.snapshot();
+      this.viewPlayerId = game.currentPlayerIdx;
+      this.viewPinned = false;
       this.syncMessages();
       this.screen = "game";
       this.startTick();
@@ -113,13 +136,27 @@ export const useGameStore = defineStore("game", {
     castVote(playerId: number, verdict: Verdict) {
       return this.run(() => this.game!.castVote(playerId, verdict));
     },
-    borrow(slotIndex: number, replacementCardId: string) {
-      return this.run(() => this.game!.borrow(slotIndex, replacementCardId));
+    resolveLiability(prosecute: boolean) {
+      return this.run(() => this.game!.resolveLiability(prosecute));
     },
-    returnBorrow(cardId: string) {
-      return this.run(() => this.game!.returnBorrow(cardId));
+    borrow(slotIndex: number, replacementCardId: string, playerId?: number) {
+      return this.run(() =>
+        playerId !== undefined
+          ? this.game!.borrowFor(playerId, slotIndex, replacementCardId)
+          : this.game!.borrow(slotIndex, replacementCardId),
+      );
     },
-    useSkill(skillId: string, opts?: { deck?: "element" | "number" | "symbol"; targetPlayerId?: number; category?: "element" | "number"; bannedFormula?: string; suggestion?: string }) {
+    returnBorrow(cardId: string, playerId?: number) {
+      return this.run(() =>
+        playerId !== undefined
+          ? this.game!.returnBorrowFor(playerId, cardId)
+          : this.game!.returnBorrow(cardId),
+      );
+    },
+    resolveMarketCounter(veto: boolean) {
+      return this.run(() => this.game!.resolveMarketCounter(veto));
+    },
+    useSkill(skillId: string, opts?: { deck?: "element" | "number" | "symbol"; targetPlayerId?: number; category?: "element" | "number"; bannedFormula?: string; suggestion?: string; casterPlayerId?: number }) {
       return this.run(() => this.game!.useSkill(skillId as never, opts));
     },
     skillResolve(opts: { order?: string[]; take?: string; give?: string; discard?: string; cancel?: boolean }) {
@@ -132,18 +169,23 @@ export const useGameStore = defineStore("game", {
       });
     },
 
-    // ---- 存档 ----
-    saveGame(name?: string) {
-      if (!this.game) return false;
+    // ---- 存档（issue：#6 自动存档 1 + 手动 ≤3） ----
+    saveGame(name?: string): { ok: boolean; reason?: string } {
+      if (!this.game) return { ok: false, reason: "无进行中的对局" };
       const n = ((name ?? this.saveName) || "default").trim() || "default";
       const storage = localStorageStorage();
+      const existing = storage.list();
+      const isAuto = n === AUTO_SAVE;
+      if (!isAuto && !existing.includes(n) && existing.filter((s) => s !== AUTO_SAVE).length >= MAX_MANUAL_SAVES) {
+        return { ok: false, reason: `手动存档已满（最多 ${MAX_MANUAL_SAVES} 个），请先删除旧档` };
+      }
       try {
         storage.save(n, serializeGame(this.game as Game));
         this.saveName = n;
-        return true;
+        return { ok: true };
       } catch (e) {
         this.lastError = `存档失败：${String(e)}`;
-        return false;
+        return { ok: false, reason: this.lastError };
       }
     },
     listSaves(): string[] {
@@ -164,9 +206,12 @@ export const useGameStore = defineStore("game", {
       const game = loaded.game;
       game.onChange(() => {
         this.snap = game.snapshot();
+        if (!this.viewPinned && this.snap) this.viewPlayerId = this.snap.currentPlayerIdx;
       });
       this.game = game;
       this.snap = game.snapshot();
+      this.viewPlayerId = game.currentPlayerIdx;
+      this.viewPinned = false;
       this.saveName = name;
       this.syncMessages();
       this.screen = "game";

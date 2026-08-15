@@ -140,9 +140,10 @@ export class Player {
     return ph; // 0.1 / 0.5 不变
   }
 
-  /** 数字绝对值+1（D-06） */
+  /** 数字绝对值+1（D-06，可叠加）：每张该惩罚牌数字 +1（issue：#8） */
   numberAdjust(value: number): number {
-    return this.hasPenalty("number:+1") ? value + 1 : value;
+    const n = this.penalties.filter((p) => p.effect === "number:+1").length;
+    return n > 0 ? value + n : value;
   }
 
   /** 吃到的 pH 增益（受「pH×1.5」持续倍率影响，已确认：对今后所有 pH 生效） */

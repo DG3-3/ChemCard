@@ -29,8 +29,12 @@ export interface GameConfig {
   skillAssignments: Partial<Record<SkillId, number>>;
   /** 队伍模式：相邻 teamSize 人一队、共用一个烧杯（默认关） */
   teamMode: boolean;
-  /** 每队人数（默认 2） */
+  /**
+   * 队伍模式：每队人数（默认 2，上限 4）；提供 teams 时按显式队伍建队（可自由组队，issue：#5）
+   */
   teamSize: number;
+  /** 显式队伍组成（可选）：每支队伍包含的玩家 id；每人恰好一队、每队 1–4 人、覆盖全部玩家 */
+  teams?: Array<{ playerIds: number[] }>;
   /** 随机种子（undefined = 随机） */
   seed?: number;
 }
@@ -63,7 +67,21 @@ export function validateConfig(cfg: GameConfig): string[] {
   if (cfg.voteTimeoutMs < 1000) errors.push(`投票时限需 ≥1000ms`);
   if (cfg.marketReturnRounds < 1) errors.push(`市场归还期限需 ≥1 轮`);
   if (cfg.playerNames.length > cfg.numPlayers) errors.push("玩家名数量超过人数");
-  if (cfg.teamSize < 1 || cfg.teamSize > cfg.numPlayers) errors.push(`每队人数需在 1–${cfg.numPlayers}`);
+  if (cfg.teamSize < 1 || cfg.teamSize > 4) errors.push(`每队人数需在 1–4`);
+  if (cfg.teamSize > cfg.numPlayers) errors.push(`每队人数不能超过总人数 ${cfg.numPlayers}`);
+  // 显式队伍组成校验：每人恰好一队、每队 1–4 人、覆盖全部玩家
+  if (cfg.teams) {
+    const seen = new Set<number>();
+    for (const [i, t] of cfg.teams.entries()) {
+      if (t.playerIds.length < 1 || t.playerIds.length > 4) errors.push(`队伍 ${i + 1} 人数需在 1–4`);
+      for (const pid of t.playerIds) {
+        if (pid < 0 || pid >= cfg.numPlayers) errors.push(`队伍 ${i + 1} 包含不存在的玩家 ${pid}`);
+        if (seen.has(pid)) errors.push(`玩家 ${pid} 出现在多个队伍中`);
+        seen.add(pid);
+      }
+    }
+    if (seen.size !== cfg.numPlayers) errors.push("显式队伍未覆盖全部玩家");
+  }
   // 技能分配（D-32）：目标玩家存在、每技能至多一人、每人至多一个技能
   const seenSkills = new Set<string>();
   const seenPlayers = new Set<number>();

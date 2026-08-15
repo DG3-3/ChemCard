@@ -20,7 +20,15 @@ const challengerId = ref<number>(meIdx.value);
 const targetId = ref<number | null>(defaultTarget.value);
 const errorMsg = ref("");
 
-const targetOptions = computed(() => players.value.filter((p) => p.id !== challengerId.value));
+/** 被质疑者限制为「打过当前化学方程式的人」（issue：#2）：场上所有出牌玩家 */
+const contributors = computed(() => {
+  const s = store.snap;
+  if (!s) return new Set<number>();
+  return new Set(s.board.map((t) => t.playerId));
+});
+const targetOptions = computed(() =>
+  players.value.filter((p) => p.id !== challengerId.value && contributors.value.has(p.id)),
+);
 
 function confirm() {
   errorMsg.value = "";
@@ -37,7 +45,7 @@ function confirm() {
   <div class="modal">
     <div class="modal-card">
       <h3>发起质疑</h3>
-      <p class="dim">质疑可在任意玩家回合发动；选择质疑者与被质疑者</p>
+      <p class="dim">质疑可在任意玩家回合发动；选择质疑者与被质疑者（仅限打过当前方程式的人）</p>
       <div class="row">
         <label>
           质疑者

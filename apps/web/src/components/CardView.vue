@@ -10,6 +10,8 @@ const props = defineProps<{
   badge?: string;
   /** 限制牌作为替代元素打出时的实际元素（卡面显示它，原元素在名字上标注） */
   asElement?: string;
+  /** 数字牌修正后的显示值（如「数字绝对值+1」惩罚，issue：#8）；大数字显示新值并标注原值 */
+  overrideValue?: number;
 }>();
 
 const isElement = computed(() => props.card.type === "element");
@@ -31,29 +33,40 @@ const specialBadge = computed(() => {
   if (s.kind === "restricted") return s.hand === "nonmetal" ? "非金属" : "金属";
   return null;
 });
+
+/** 悬浮提示：限制牌显示可替代元素（issue：#9） */
+const title = computed(() => {
+  const s = props.card.special;
+  if (props.card.type === "element" && s.kind === "restricted") {
+    const hand = s.hand === "nonmetal" ? "仅非金属" : "仅金属";
+    return `${props.card.name}：${hand}时可代替 ${s.substitute.join(" / ")}`;
+  }
+  return props.card.name;
+});
 </script>
 
 <template>
   <div class="card" :class="[cls, { selected, dimmed, facedown: faceDown }]">
     <template v-if="!faceDown">
-      <div class="top">
-        <span class="name" :title="card.name">{{ card.name }}</span>
+      <div class="head">
+        <span class="name" :title="title">{{ card.name }}</span>
         <span v-if="isElement && card.ph" class="ph">{{ card.ph }}</span>
       </div>
-      <div class="body">
-        <span v-if="isElement" class="big">{{ asElement ?? card.element }}</span>
-        <span v-else-if="isNumber" class="big num">{{ card.value }}</span>
-        <span v-else-if="isSymbol" class="big">{{ card.symbol }}</span>
-        <span v-else-if="isPenalty" class="pen">{{ card.effect }}</span>
+      <div class="glyph">
+        <span v-if="isElement" class="el">{{ asElement ?? card.element }}</span>
+        <span v-else-if="isNumber" class="num">{{ overrideValue ?? card.value }}</span>
+        <span v-else-if="isSymbol" class="sym">{{ card.symbol }}</span>
+        <span v-else class="pen">{{ card.effect }}</span>
       </div>
       <div class="badges">
         <span v-if="asElement" class="badge alt">作{{ asElement }}·原{{ card.element }}</span>
+        <span v-if="isNumber && overrideValue !== undefined && overrideValue !== card.value" class="badge alt">原{{ card.value }}</span>
         <span v-if="specialBadge" class="badge">{{ specialBadge }}</span>
         <span v-if="card.alias.length" class="badge">≥4 可当{{ card.alias.join("/") }}</span>
         <span v-if="badge" class="badge">{{ badge }}</span>
       </div>
     </template>
-    <div v-else class="body"><span class="big">?</span></div>
+    <div v-else class="glyph"><span class="q">?</span></div>
   </div>
 </template>
 
@@ -61,90 +74,134 @@ const specialBadge = computed(() => {
 .card {
   width: 64px;
   height: 92px;
-  border-radius: 8px;
-  border: 2px solid #ffffff2e;
+  border-radius: 7px;
+  border: 1px solid var(--line);
   display: flex;
   flex-direction: column;
-  padding: 4px 5px;
+  padding: 3px 4px 4px;
   font-size: 12px;
   position: relative;
   user-select: none;
-  transition: transform 0.12s, box-shadow 0.12s, opacity 0.12s;
+  transition: transform 0.12s, box-shadow 0.12s, opacity 0.12s, border-color 0.12s;
+  box-shadow: 0 2px 6px #00000066;
 }
+/* 试剂瓶标签配色：元素绿 / 数字硫金 / 符号铜蓝 / 惩罚酚红 */
 .element {
-  background: linear-gradient(160deg, #2f6b45, #1f4a30);
+  background: linear-gradient(165deg, #2e6a47, #1d4530 85%);
+  border-color: #3f8a5d;
 }
 .number {
-  background: linear-gradient(160deg, #8a7434, #5d4c1f);
+  background: linear-gradient(165deg, #8a7434, #5d4c1f 85%);
+  border-color: #a08a45;
 }
 .symbol {
-  background: linear-gradient(160deg, #2d5b8f, #1c3d66);
+  background: linear-gradient(165deg, #2d5b8f, #1c3d66 85%);
+  border-color: #3f76ad;
 }
 .penalty {
-  background: linear-gradient(160deg, #a04a5e, #6e2f3d);
+  background: linear-gradient(165deg, #a04a5e, #6e2f3d 85%);
+  border-color: #c05a70;
 }
 .beaker {
-  background: linear-gradient(160deg, #3d4f6b, #28354a);
+  background: linear-gradient(165deg, #3d4f6b, #28354a 85%);
+  border-color: #4a6180;
 }
 .selected {
   transform: translateY(-10px);
-  box-shadow: 0 0 0 2px var(--accent), 0 8px 20px #0008;
+  border-color: var(--alkali);
+  box-shadow: 0 0 0 2px var(--alkali), 0 10px 22px #0008;
 }
 .dimmed {
   opacity: 0.45;
+  filter: saturate(0.5);
 }
 .facedown {
-  background: repeating-linear-gradient(45deg, #37506e, #37506e 6px, #2c4159 6px, #2c4159 12px);
+  background: repeating-linear-gradient(45deg, #2a3f58, #2a3f58 6px, #22344a 6px, #22344a 12px);
+  border-color: #37506e;
 }
-.top {
+.head {
   display: flex;
   justify-content: space-between;
   align-items: baseline;
+  gap: 2px;
 }
 .name {
-  font-size: 11px;
+  font-size: 10px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 40px;
+  max-width: 38px;
+  color: #d6e4f2;
 }
 .ph {
-  color: #ffe28a;
-  font-weight: 700;
+  color: var(--acid);
+  font-weight: 800;
+  font-family: var(--mono);
+  font-size: 11px;
 }
-.body {
+.glyph {
   flex: 1;
   display: flex;
   align-items: center;
   justify-content: center;
+  min-height: 0;
 }
-.big {
-  font-size: 26px;
+/* 元素符号：周期表大字（等宽保证字形稳定） */
+.el {
+  font-family: var(--mono);
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  color: #f2f8ff;
+  text-shadow: 0 2px 3px #00000055;
+}
+.num {
+  font-family: var(--mono);
+  font-size: 24px;
+  font-weight: 700;
+  color: #fff3cf;
+}
+.sym {
+  font-family: var(--mono);
+  font-size: 30px;
   font-weight: 800;
-}
-.big.num {
-  font-size: 22px;
+  color: #cfe5ff;
 }
 .pen {
   font-size: 10px;
   word-break: break-all;
-  line-height: 1.2;
+  line-height: 1.25;
+  color: #ffe3ea;
+  max-height: 100%;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+}
+.q {
+  font-family: var(--mono);
+  font-size: 26px;
+  font-weight: 800;
+  color: #7d96b5;
 }
 .badges {
   display: flex;
   gap: 2px;
   flex-wrap: wrap;
-  min-height: 14px;
+  min-height: 13px;
+  align-content: flex-end;
 }
 .badge {
-  background: #ffffff2a;
+  background: #00000033;
+  border: 1px solid #ffffff1f;
   border-radius: 4px;
   padding: 0 3px;
   font-size: 9px;
   color: #dbe7f3;
 }
 .badge.alt {
-  background: #b07a2a;
-  color: #fff6e0;
+  background: #b07a2a44;
+  border-color: #b07a2a;
+  color: #ffe9b8;
 }
 </style>

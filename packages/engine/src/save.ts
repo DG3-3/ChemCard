@@ -58,7 +58,7 @@ export interface SaveData {
   /** 进行中的投票会话（无则为 null；C1 修复：投票中存档/读档不再死锁） */
   vote: {
     id: number;
-    trigger: "system" | "player";
+    trigger: "system" | "player" | "liability";
     challengerPlayerId: number | null;
     targetPlayerId: number;
     description: string;
@@ -75,10 +75,16 @@ export interface SaveData {
   marketSlots: Array<{ cardId: string | null; replacementId: string | null }>;
   /** 组队模式队伍（队杯 pH/容量；个人模式每玩家一队） */
   teams: Array<{ id: number; playerIds: number[]; ph: number; beakerCapacity: number }>;
-  /** 技能「禁市场」效果（目标玩家本轮不能进市场） */
-  noMarket: { round: number; by: number; targetPlayerId: number } | null;
-  /** 技能「禁化学式」效果（目标玩家本轮不可打被禁化学式） */
+  /** 技能「禁化学式」效果（目标玩家不可打被禁化学式，直到其完成一个回合） */
   noChemistry: { round: number; by: number; targetPlayerId: number; banned: Record<string, number>; suggestion?: string } | null;
+  /** 禁市场（反应式）待处理询问 */
+  marketCounterPending: { borrowerId: number; slotIndex: number; pledgeCardId: string; borrowedCardId: string } | null;
+  /** 禁市场询问超时时间戳（旧档无此字段 → 不超时，向后兼容） */
+  marketCounterDeadline: number | null;
+  /** 冒险责任追踪（issue：#4） */
+  riskyPassed: { playerId: number; cardIds: string[] } | null;
+  /** 待处理的追究选择（issue：#4） */
+  liabilityPending: { targetId: number; riskyPlayerId: number; riskyCardNames: string[]; rollbackCardIds: string[] } | null;
   /** 待处理的两段式技能 */
   skillPending: { skillId: string; peekedCardIds: string[]; deck?: string; target?: { playerId: number; category: string } } | null;
   players: Array<{
@@ -161,8 +167,17 @@ export function serializeGame(game: Game): string {
     })),
     marketSlots: game.market.slots.map((s) => ({ cardId: idOf(s.card), replacementId: idOf(s.replacement) })),
     teams: game.teams.map((t) => ({ ...t, playerIds: [...t.playerIds] })),
-    noMarket: game.noMarket,
     noChemistry: game.noChemistry,
+    marketCounterPending: game.marketCounterPending ? { ...game.marketCounterPending } : null,
+    marketCounterDeadline: game.marketCounterDeadline,
+    riskyPassed: game.riskyPassed ? { ...game.riskyPassed, cardIds: [...game.riskyPassed.cardIds] } : null,
+    liabilityPending: game.liabilityPending
+      ? {
+          ...game.liabilityPending,
+          riskyCardNames: [...game.liabilityPending.riskyCardNames],
+          rollbackCardIds: [...game.liabilityPending.rollbackCardIds],
+        }
+      : null,
     skillPending: game.skillPending
       ? {
           skillId: game.skillPending.skillId,
@@ -294,9 +309,6 @@ export function deserializeGame(
     }
   }
   // 技能状态恢复（向后兼容：旧档缺字段走默认）
-  game.noMarket = parsed.noMarket
-    ? { round: parsed.noMarket.round, by: parsed.noMarket.by, targetPlayerId: parsed.noMarket.targetPlayerId ?? -1 }
-    : null;
   game.noChemistry = parsed.noChemistry
     ? {
         round: parsed.noChemistry.round,
@@ -304,6 +316,21 @@ export function deserializeGame(
         targetPlayerId: parsed.noChemistry.targetPlayerId ?? -1,
         banned: parsed.noChemistry.banned ?? {},
         suggestion: parsed.noChemistry.suggestion,
+      }
+    : null;
+  game.marketCounterPending = parsed.marketCounterPending
+    ? { ...parsed.marketCounterPending }
+    : null;
+  game.marketCounterDeadline = parsed.marketCounterDeadline ?? null;
+  game.riskyPassed = parsed.riskyPassed
+    ? { playerId: parsed.riskyPassed.playerId, cardIds: [...(parsed.riskyPassed.cardIds ?? [])] }
+    : null;
+  game.liabilityPending = parsed.liabilityPending
+    ? {
+        targetId: parsed.liabilityPending.targetId,
+        riskyPlayerId: parsed.liabilityPending.riskyPlayerId,
+        riskyCardNames: [...(parsed.liabilityPending.riskyCardNames ?? [])],
+        rollbackCardIds: [...(parsed.liabilityPending.rollbackCardIds ?? [])],
       }
     : null;
   if (parsed.skillPending) {

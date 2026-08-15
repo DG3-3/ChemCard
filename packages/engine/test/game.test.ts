@@ -593,19 +593,84 @@ describe("技能系统（FR-3.8，D-32 独占分配 + issue：#2 修订）", () 
     expect(mixOpts.map((x) => x.element).sort()).toEqual(["I", "K", "N"]);
   });
 
-  it("禁市场：目标玩家本轮不能进市场，发动者不受影响（issue：#2-5）", () => {
+  it("禁市场（反应式）：借牌后询问持有者，发动则回滚+冷却（issue：#2 修订）", () => {
     const g = makeGame(2, { skillsEnabled: true, skillAssignments: { "no-market": 0 } });
     const p0 = g.players[0]!;
-    const m0 = g.market.slots[0]!.card!;
-    p0.hand = [allCards.find((c) => c.type === "element" && c.element !== m0.element)!];
-    expect(g.useSkill("no-market", { targetPlayerId: 1 }).ok).toBe(true);
-    expect(g.canEnterMarket()).toBe(true); // 发动者不受影响
-    g.currentPlayerIdx = 1;
-    g.phase = "turn-start";
-    expect(g.canEnterMarket()).toBe(false); // 目标玩家被禁
-    g.currentPlayerIdx = 0;
-    g.phase = "turn-start";
-    expect(g.canEnterMarket()).toBe(true);
+    const p1 = g.players[1]!;
+    // 持有者（p0）借牌 → 不询问
+    const s0 = g.market.slots[0]!;
+    const pledge0 = allCards.find((c) => c.type === "element" && c.element !== s0.card!.element)!;
+    p0.hand = [pledge0];
+    expect(g.borrowFor(0, 0, pledge0.instanceId).ok).toBe(true);
+    expect(g.phase).not.toBe("counter");
+    expect(p0.borrowedCard).toBeTruthy();
+    // 借牌者 p1 借另一槽位 → 触发询问
+    const s1 = g.market.slots[1]!;
+    const pledge1 = allCards.find((c) => c.type === "element" && c.element !== s1.card!.element)!;
+    p1.hand = [pledge1];
+    expect(g.borrowFor(1, 1, pledge1.instanceId).ok).toBe(true);
+    expect(g.phase).toBe("counter");
+    expect(g.marketCounterPending).toMatchObject({ borrowerId: 1, slotIndex: 1 });
+    // 发动 → 回滚 + 持有者冷却
+    expect(g.resolveMarketCounter(true).ok).toBe(true);
+    expect(g.phase).toBe("turn-start");
+    expect(p1.borrowedCard).toBeNull();
+    expect(g.market.slots[1]!.card?.instanceId).toBe(s1.card!.instanceId);
+    expect(g.market.slots[1]!.replacement).toBeNull();
+    expect(p1.hand.map((c) => c.instanceId)).toContain(pledge1.instanceId);
+    expect(p0.skillCooldown("no-market")).toBe(3);
+  });
+
+  it("禁市场（反应式）：不发动则借牌成立；持有者冷却中不询问", () => {
+    const g = makeGame(2, { skillsEnabled: true, skillAssignments: { "no-market": 0 } });
+    const p0 = g.players[0]!;
+    const p1 = g.players[1]!;
+    const marketCard0 = g.market.slots[0]!.card!;
+    const pledge = allCards.find((c) => c.type === "element" && c.element !== marketCard0.element)!;
+    p1.hand = [pledge];
+    expect(g.borrowFor(1, 0, pledge.instanceId).ok).toBe(true);
+    expect(g.phase).toBe("counter");
+    // 不发动 → 借牌成立
+    expect(g.resolveMarketCounter(false).ok).toBe(true);
+    expect(g.phase).toBe("turn-start");
+    expect(p1.borrowedCard).toBeTruthy();
+    expect(p0.skillCooldown("no-market")).toBe(0);
+    // 持有者冷却中 → 重置后不再询问
+    p1.borrowedCard = null;
+    p1.borrowSlotIndex = null;
+    p1.borrowDeadlineRound = null;
+    g.market.slots[0]!.card = marketCard0;
+    g.market.slots[0]!.replacement = null;
+    p0.skillCooldowns = { "no-market": 3 };
+    p1.hand = [pledge];
+    expect(g.borrowFor(1, 0, pledge.instanceId).ok).toBe(true);
+    expect(g.phase).not.toBe("counter");
+    expect(p1.borrowedCard).toBeTruthy();
+  });
+
+  it("禁市场（反应式）：询问超时无人响应 → 借牌自动成立（防卡死）", () => {
+    const g = makeGame(2, { skillsEnabled: true, skillAssignments: { "no-market": 0 } });
+    const p1 = g.players[1]!;
+    const marketCard0 = g.market.slots[0]!.card!;
+    const pledge = allCards.find((c) => c.type === "element" && c.element !== marketCard0.element)!;
+    p1.hand = [pledge];
+    expect(g.borrowFor(1, 0, pledge.instanceId).ok).toBe(true);
+    expect(g.phase).toBe("counter");
+    expect(g.marketCounterDeadline).not.toBeNull();
+    // 超时后 tick：借牌成立、恢复原阶段、不再卡死
+    g.tick(g.marketCounterDeadline! + 1);
+    expect(g.phase).toBe("turn-start");
+    expect(g.marketCounterPending).toBeNull();
+    expect(p1.borrowedCard).toBeTruthy();
+    // 超时后游戏可继续（p1 已持借牌 → 正常约束拒绝，而非卡死）；清借牌并恢复市场槽位后可再次借
+    expect(g.borrowFor(1, 0, pledge.instanceId).ok).toBe(false);
+    p1.borrowedCard = null;
+    p1.borrowSlotIndex = null;
+    p1.borrowDeadlineRound = null;
+    g.market.slots[0]!.card = marketCard0;
+    g.market.slots[0]!.replacement = null;
+    p1.hand = [pledge];
+    expect(g.borrowFor(1, 0, pledge.instanceId).ok).toBe(true);
   });
 
 
@@ -627,12 +692,12 @@ describe("技能系统（FR-3.8，D-32 独占分配 + issue：#2 修订）", () 
     const p1 = g.players[1]!;
     p1.addPenalty({ id: "cd", defId: "P15", name: "技能CD+三轮", effect: "skill-cd+3", duration: "permanent", roundsLeft: null, acquiredRound: 1 });
     p1.skillCooldowns = {};
-    g.config.skillAssignments = { ...g.config.skillAssignments, "no-market": 1 };
+    g.config.skillAssignments = { ...g.config.skillAssignments, "no-chemistry": 1 };
     g.currentPlayerIdx = 1;
     g.phase = "turn-start";
     g.finishTurnStart();
-    expect(g.useSkill("no-market", { targetPlayerId: 0 }).ok).toBe(true);
-    expect(p1.skillCooldown("no-market")).toBe(3 + 3);
+    expect(g.useSkill("no-chemistry", { targetPlayerId: 0, bannedFormula: "CO2" }).ok).toBe(true);
+    expect(p1.skillCooldown("no-chemistry")).toBe(3 + 3);
   });
 
   it("禁化学式：目标玩家不可打出被禁化学式，其余牌不受限（issue：#2-6）", () => {
@@ -812,5 +877,287 @@ describe("组队模式（FR-3.9，二期）", () => {
     // p0 再完成一回合 → 递减
     playFor(0);
     expect(p0.penalties[0]!.roundsLeft).toBe(2);
+  });
+});
+
+describe("符号牌冒险（issue：#7）", () => {
+  /** 场上 Ag₂O₂S₂（被覆盖但非精确匹配） → 打符号触发冒险投票 */
+  function partialBoard(): Array<{ card: Card; playerId: number; value: number }> {
+    const ag = allCards.find((c) => c.type === "element" && c.element === "Ag")!;
+    const o = allCards.find((c) => c.type === "element" && c.element === "O")!;
+    const s = allCards.find((c) => c.type === "element" && c.element === "S")!;
+    const n2 = allCards.find((c) => c.type === "number" && c.value === 2)!;
+    // [Ag 2 O 2 S 2] → {Ag:2, O:2, S:2}（覆盖但非精确）
+    return [
+      { card: ag, playerId: 0, value: 0 },
+      { card: n2, playerId: 0, value: 2 },
+      { card: o, playerId: 0, value: 0 },
+      { card: n2, playerId: 0, value: 2 },
+      { card: s, playerId: 0, value: 0 },
+      { card: n2, playerId: 0, value: 2 },
+    ];
+  }
+
+  it("化合物未完成时打符号 → 落场+投票；判可继续则符号封口", () => {
+    const g = makeGame(2);
+    const p0 = g.players[0]!;
+    const plus = allCards.find((c) => c.type === "symbol" && c.symbol === "+")!;
+    g.board = partialBoard();
+    g.currentPlayerIdx = 0;
+    g.phase = "play";
+    p0.hand = [plus];
+    const r = g.playCard(plus.instanceId);
+    expect(r.ok).toBe(true);
+    expect(g.phase).toBe("vote");
+    // 判可继续 → 符号封口，下一玩家开新化合物
+    g.castVote(0, "continue");
+    g.castVote(1, "continue");
+    expect(g.phase).toBe("turn-start");
+    expect(g.board.map((t) => t.card.instanceId)).toContain(plus.instanceId);
+    const parsed = g.snapshot().parsed;
+    expect(parsed.reactants[0]!.composition).toEqual({ Ag: 2, O: 2, S: 2 });
+    expect(parsed.current).toBeNull();
+  });
+
+  it("判不合理：符号回滚 + 吃粉 + 清场", () => {
+    const g = makeGame(2);
+    const p0 = g.players[0]!;
+    const plus = allCards.find((c) => c.type === "symbol" && c.symbol === "+")!;
+    g.board = partialBoard();
+    g.currentPlayerIdx = 0;
+    g.phase = "play";
+    p0.hand = [plus];
+    g.playCard(plus.instanceId);
+    g.castVote(0, "unreasonable");
+    g.castVote(1, "unreasonable");
+    expect(g.phase).toBe("turn-start");
+    expect(g.board).toHaveLength(0);
+    expect(p0.penalties.length).toBeGreaterThan(0); // 吃粉
+  });
+});
+
+describe("数字绝对值+1 叠加（issue：#8）", () => {
+  it("多张惩罚叠加（2 张 → +2）", () => {
+    const g = makeGame(2);
+    const p0 = g.players[0]!;
+    p0.addPenalty({ id: "n1", defId: "P06", name: "数字绝对值+1", effect: "number:+1", duration: "permanent", roundsLeft: null, acquiredRound: 1 });
+    p0.addPenalty({ id: "n2", defId: "P06", name: "数字绝对值+1", effect: "number:+1", duration: "permanent", roundsLeft: null, acquiredRound: 1 });
+    expect(p0.numberAdjust(2)).toBe(4);
+    expect(p0.numberAdjust(5)).toBe(7);
+  });
+
+  it("打出数字按叠加后的值落场（2+2=4）", () => {
+    const g = makeGame(2);
+    const p0 = g.players[0]!;
+    p0.addPenalty({ id: "n1", defId: "P06", name: "数字绝对值+1", effect: "number:+1", duration: "permanent", roundsLeft: null, acquiredRound: 1 });
+    p0.addPenalty({ id: "n2", defId: "P06", name: "数字绝对值+1", effect: "number:+1", duration: "permanent", roundsLeft: null, acquiredRound: 1 });
+    const cu = allCards.find((c) => c.type === "element" && c.element === "Cu")!;
+    const o = allCards.find((c) => c.type === "element" && c.element === "O")!;
+    const n2 = allCards.find((c) => c.type === "number" && c.value === 2)!;
+    g.board = [{ card: cu, playerId: 0, value: 0 }, { card: o, playerId: 0, value: 0 }];
+    g.currentPlayerIdx = 0;
+    g.phase = "play";
+    p0.hand = [n2];
+    const r = g.playCard(n2.instanceId);
+    expect(r.ok).toBe(true);
+    expect(g.board[g.board.length - 1]!.value).toBe(4); // 2 + 2 张惩罚
+  });
+});
+
+describe("冒险责任追究（issue：#4）", () => {
+  /** p0 冒险重复 Cu 并通过 → 场上留冒险牌；p1 再冒险重复 Cu */
+  function setup(g: Game) {
+    const p0 = g.players[0]!;
+    const cu = allCards.find((c) => c.type === "element" && c.element === "Cu")!;
+    const cu2 = allCards.find((c) => c.type === "element" && c.element === "Cu" && c.instanceId !== cu.instanceId)!;
+    const cu3 = allCards.find(
+      (c) => c.type === "element" && c.element === "Cu" && c.instanceId !== cu.instanceId && c.instanceId !== cu2.instanceId,
+    )!;
+    g.board = [{ card: cu, playerId: 0, value: 0 }];
+    g.currentPlayerIdx = 0;
+    g.phase = "play";
+    p0.hand = [cu2];
+    expect(g.playCard(cu2.instanceId).ok).toBe(true);
+    expect(g.phase).toBe("vote");
+    g.castVote(0, "continue");
+    g.castVote(1, "continue");
+    expect(g.riskyPassed).toEqual({ playerId: 0, cardIds: [cu2.instanceId] });
+    return { p0, cu3 };
+  }
+
+  it("系统投票判不合理 → 提供追究选择；选择直接吃粉", () => {
+    const g = makeGame(2);
+    const { p0, cu3 } = setup(g);
+    const p1 = g.players[1]!;
+    g.currentPlayerIdx = 1;
+    g.phase = "play";
+    p1.hand = [cu3];
+    expect(g.playCard(cu3.instanceId).ok).toBe(true);
+    expect(g.phase).toBe("vote");
+    g.castVote(0, "unreasonable");
+    g.castVote(1, "unreasonable");
+    expect(g.phase).toBe("liability");
+    expect(g.liabilityPending).toMatchObject({ targetId: 1, riskyPlayerId: 0 });
+    // 直接吃粉 → 原被判定者吃粉
+    expect(g.resolveLiability(false).ok).toBe(true);
+    expect(g.phase).toBe("turn-start");
+    expect(g.board).toHaveLength(0);
+    expect(p1.penalties.length).toBeGreaterThan(0);
+  });
+
+  it("发起追究且投票通过：冒险者吃粉，原被判定者无责、其牌回滚", () => {
+    const g = makeGame(2);
+    const { p0, cu3 } = setup(g);
+    const p1 = g.players[1]!;
+    g.currentPlayerIdx = 1;
+    g.phase = "play";
+    p1.hand = [cu3];
+    g.playCard(cu3.instanceId);
+    g.castVote(0, "unreasonable");
+    g.castVote(1, "unreasonable");
+    expect(g.phase).toBe("liability");
+    expect(g.resolveLiability(true).ok).toBe(true);
+    expect(g.phase).toBe("vote");
+    expect(g.vote?.trigger).toBe("liability");
+    expect(g.vote?.targetPlayerId).toBe(0); // 冒险者
+    g.castVote(0, "unreasonable");
+    g.castVote(1, "unreasonable");
+    expect(g.phase).toBe("turn-start");
+    expect(g.board).toHaveLength(0);
+    expect(p0.penalties.length).toBeGreaterThan(0); // 冒险者吃粉
+    expect(p1.penalties.length).toBe(0); // 无责
+    expect(p1.hand.map((c) => c.instanceId)).toContain(cu3.instanceId); // 被质疑的牌回滚
+  });
+
+  it("发起追究但被否决：原被判定者吃粉", () => {
+    const g = makeGame(2);
+    const { p0, cu3 } = setup(g);
+    const p1 = g.players[1]!;
+    g.currentPlayerIdx = 1;
+    g.phase = "play";
+    p1.hand = [cu3];
+    g.playCard(cu3.instanceId);
+    g.castVote(0, "unreasonable");
+    g.castVote(1, "unreasonable");
+    expect(g.resolveLiability(true).ok).toBe(true);
+    g.castVote(0, "continue");
+    g.castVote(1, "continue");
+    expect(g.phase).toBe("turn-start");
+    expect(p1.penalties.length).toBeGreaterThan(0); // 原被判定者吃粉
+    expect(p0.penalties.length).toBe(0);
+  });
+
+  it("玩家质疑判不合理不触发追究（质疑时可自选被质疑者）", () => {
+    const g = makeGame(2);
+    const { p0, cu3 } = setup(g);
+    const p1 = g.players[1]!;
+    g.currentPlayerIdx = 1;
+    g.phase = "play";
+    p1.hand = [cu3];
+    expect(g.challenge(1, 0).ok).toBe(true); // 玩家质疑 p0
+    g.castVote(0, "unreasonable");
+    g.castVote(1, "unreasonable");
+    expect(g.phase).toBe("turn-start"); // 不进入 liability
+    expect(p0.penalties.length).toBeGreaterThan(0);
+  });
+});
+
+describe("被质疑者限制（issue：#2）", () => {
+  it("被质疑者必须是当前方程式参与者", () => {
+    const g = makeGame(3);
+    g.finishTurnStart();
+    g.playCard(g.currentPlayer.cardsOfType("element")[0]!.instanceId); // p0 出牌
+    g.finishTurnStart();
+    expect(g.challenge(1, 2).ok).toBe(false); // p2 未参与
+    expect(g.challenge(1, 0).ok).toBe(true); // p0 参与
+  });
+});
+
+describe("出牌阶段可进市场（issue：#6）", () => {
+  it("开始出牌后仍可借牌", () => {
+    const g = makeGame(2);
+    const p0 = g.players[0]!;
+    const slot = g.market.slots[0]!;
+    const pledge = allCards.find((c) => c.type === "element" && c.element !== slot.card!.element)!;
+    p0.hand = [pledge];
+    g.finishTurnStart(); // play 阶段
+    expect(g.phase).toBe("play");
+    expect(g.canEnterMarket()).toBe(true);
+    expect(g.borrow(0, pledge.instanceId).ok).toBe(true);
+    expect(p0.borrowedCard).toBeTruthy();
+  });
+});
+
+describe("他人回合借市场与禁化学式（issue：#2/#7）", () => {
+  it("视角玩家可在他人回合借市场；no-market 惩罚仍约束本人", () => {
+    const g = makeGame(2);
+    const p0 = g.players[0]!;
+    const p1 = g.players[1]!;
+    const slot = g.market.slots[0]!;
+    const pledge = allCards.find((c) => c.type === "element" && c.element !== slot.card!.element)!;
+    p1.hand = [pledge];
+    g.finishTurnStart(); // p0 出牌阶段，p1（非回合玩家）经视角借牌
+    expect(g.canEnterMarketFor(1)).toBe(true);
+    expect(g.borrowFor(1, 0, pledge.instanceId).ok).toBe(true);
+    expect(p1.borrowedCard).toBeTruthy();
+    // no-market 惩罚只约束持有者本人（吃粉的人）：给 p1 惩罚后不可借
+    const g2 = makeGame(2);
+    const q1 = g2.players[1]!;
+    q1.addPenalty({ id: "nm", defId: "P05", name: "不进入市场", effect: "no-market", duration: "permanent", roundsLeft: null, acquiredRound: 1 });
+    const s2 = g2.market.slots[0]!;
+    q1.hand = [allCards.find((c) => c.type === "element" && c.element !== s2.card!.element)!];
+    g2.finishTurnStart();
+    expect(g2.canEnterMarketFor(1)).toBe(false);
+    expect(g2.canEnterMarketFor(0)).toBe(true);
+  });
+
+  it("禁化学式：可在他人回合由持有者发动（casterPlayerId），效果跨轮直到目标完成回合", () => {
+    const g = makeGame(3, { seatOrder: [0, 1, 2], skillsEnabled: true, skillAssignments: { "no-chemistry": 0 } });
+    const p0 = g.players[0]!;
+    const p1 = g.players[1]!;
+    g.currentPlayerIdx = 1; // p1 当前回合 turn-start
+    g.phase = "turn-start";
+    // 非持有者 p1 不能发动
+    expect(g.canUseSkill("no-chemistry", 1).ok).toBe(false);
+    // 持有者 p0 在他人回合发动（casterPlayerId=0），目标 p1
+    expect(g.useSkill("no-chemistry", { targetPlayerId: 1, bannedFormula: "CO2", casterPlayerId: 0 }).ok).toBe(true);
+    expect(g.noChemistry?.targetPlayerId).toBe(1);
+    expect(p0.skillCooldown("no-chemistry")).toBe(3); // 冷却按发动者
+    // 跨轮：round 改变后仍生效（目标未完成回合）
+    g.round = 99;
+    const c = allCards.find((x) => x.type === "element" && x.element === "C")!;
+    const o = allCards.find((x) => x.type === "element" && x.element === "O")!;
+    const n2 = allCards.find((x) => x.type === "number" && x.value === 2)!;
+    g.board = [{ card: o, playerId: 0, value: 0 }, { card: c, playerId: 0, value: 0 }];
+    g.currentPlayerIdx = 1;
+    g.phase = "play";
+    p1.hand = [n2];
+    expect(g.playCard(n2.instanceId).ok).toBe(false); // 仍被禁（凑成 CO2）
+    expect(g.noChemistry).not.toBeNull();
+    // p1 完成一个回合（打一张合法牌）→ 效果清除
+    g.board = [];
+    p1.hand = [c];
+    expect(g.playCard(c.instanceId).ok).toBe(true);
+    expect(g.noChemistry).toBeNull();
+  });
+});
+
+describe("队伍自定义（issue：#5）", () => {
+  it("显式 teams 建队：自由组队、每队 ≤4 人", () => {
+    const g = makeGame(5, { teamMode: true, teams: [{ playerIds: [0, 3] }, { playerIds: [1] }, { playerIds: [2, 4] }] });
+    expect(g.teams).toHaveLength(3);
+    expect(g.teams.map((t) => [...t.playerIds].sort())).toEqual(
+      expect.arrayContaining([[0, 3], [1], [2, 4]]),
+    );
+    expect(g.teamOf(g.players[3]!)?.playerIds).toContain(0);
+    expect(g.players[1]!.ph).toBe(g.players[0]!.ph); // 队杯代理
+  });
+
+  it("非法队伍配置被拒绝", () => {
+    expect(() =>
+      makeGame(4, { teamMode: true, teams: [{ playerIds: [0, 1] }, { playerIds: [1, 2] }] }),
+    ).toThrow();
+    expect(() => makeGame(4, { teamMode: true, teams: [{ playerIds: [0, 1, 2, 3, 4] }] })).toThrow(); // 5 人队
+    expect(() => makeGame(4, { teamMode: true, teams: [{ playerIds: [0] }] })).toThrow(); // 未覆盖
   });
 });

@@ -21,8 +21,10 @@ function loadSave(name: string) {
 
 <template>
   <div class="menu">
+    <p class="kicker">CHEMOPHLAGE · 本地热座</p>
     <h1 class="title">ChemCard</h1>
-    <p class="subtitle">Chemophlage 化学卡牌游戏 · 数字版</p>
+    <div class="rule"></div>
+    <p class="subtitle">化学卡牌 · 构造化学式 · pH 计分淘汰</p>
     <div class="actions">
       <button class="primary" @click="store.go('setup')">开始对局</button>
       <button v-if="store.game" @click="store.screen = 'game'">继续对局</button>
@@ -32,12 +34,14 @@ function loadSave(name: string) {
       <h3>读取存档</h3>
       <div v-for="s in saves" :key="s" class="save-row">
         <span>{{ s }}</span>
-        <button @click="loadSave(s)">读取</button>
-        <button class="ghost" @click="store.deleteSave(s); refreshSaves()">删除</button>
+        <div class="row-ops">
+          <button class="sm" @click="loadSave(s)">读取</button>
+          <button class="ghost sm" @click="store.deleteSave(s); refreshSaves()">删除</button>
+        </div>
       </div>
       <p v-if="loadError" class="error">{{ loadError }}</p>
     </div>
-    <p class="hint">本地热座 · 2–8 人 · 无需网络</p>
+    <p class="hint">2–8 人 · 无需网络 · 数据仅存本机</p>
   </div>
 </template>
 
@@ -48,34 +52,56 @@ function loadSave(name: string) {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 12px;
+  gap: 10px;
   padding: 24px;
 }
-.title {
-  font-size: 56px;
-  margin: 0;
-  color: var(--accent);
+.kicker {
+  font-family: var(--mono);
+  font-size: 12px;
   letter-spacing: 6px;
+  color: var(--ink-faint);
+  margin: 0 0 6px;
+}
+.title {
+  font-family: var(--mono);
+  font-size: 72px;
+  margin: 0;
+  color: var(--ink);
+  letter-spacing: 8px;
+  font-weight: 800;
+  text-shadow: 0 4px 24px #000000aa;
+}
+/* pH 指示剂下划线：绿 → 青 → 橙 → 红 */
+.rule {
+  width: 240px;
+  height: 4px;
+  border-radius: 2px;
+  margin: 4px 0 14px;
+  background: linear-gradient(90deg, var(--neutral), var(--alkali), var(--acid), var(--danger));
 }
 .subtitle {
-  color: var(--text-dim);
-  margin: 0 0 24px;
+  color: var(--ink-dim);
+  margin: 0 0 26px;
+  font-size: 14px;
+  letter-spacing: 1px;
 }
 .actions {
   display: flex;
   gap: 12px;
 }
 .saves {
-  margin-top: 24px;
+  margin-top: 28px;
   min-width: 320px;
   background: var(--panel);
+  border: 1px solid var(--line);
   padding: 16px;
   border-radius: 10px;
 }
 .saves h3 {
   margin: 0 0 10px;
-  font-size: 14px;
-  color: var(--text-dim);
+  font-size: 13px;
+  color: var(--ink-dim);
+  letter-spacing: 2px;
 }
 .save-row {
   display: flex;
@@ -83,15 +109,20 @@ function loadSave(name: string) {
   align-items: center;
   justify-content: space-between;
   padding: 4px 0;
-  border-bottom: 1px solid #ffffff12;
+  border-bottom: 1px solid var(--line);
+}
+.row-ops {
+  display: flex;
+  gap: 6px;
 }
 .error {
   color: var(--danger);
   font-size: 13px;
 }
 .hint {
-  margin-top: 32px;
-  color: var(--text-dim);
-  font-size: 13px;
+  margin-top: 28px;
+  color: var(--ink-faint);
+  font-size: 12px;
+  letter-spacing: 1px;
 }
 </style>

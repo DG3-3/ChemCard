@@ -16,8 +16,10 @@ export type Command =
   | { type: "settle"; method: 1 | 2; discardCardId?: string }
   | { type: "challenge"; challengerPlayerId?: number; targetPlayerId?: number }
   | { type: "castVote"; playerId: number; verdict: Verdict }
-  | { type: "borrow"; slotIndex: number; replacementCardId: string }
-  | { type: "returnBorrow"; cardId: string }
+  | { type: "resolveLiability"; prosecute: boolean }
+  | { type: "borrow"; slotIndex: number; replacementCardId: string; playerId?: number }
+  | { type: "returnBorrow"; cardId: string; playerId?: number }
+  | { type: "resolveMarketCounter"; veto: boolean }
   | { type: "useSkill"; skillId: string; deck?: "element" | "number" | "symbol"; targetPlayerId?: number; category?: "element" | "number"; bannedFormula?: string; suggestion?: string }
   | { type: "skillResolve"; order?: string[]; take?: string; give?: string; discard?: string; cancel?: boolean }
   | { type: "finishTurnStart" }
@@ -71,11 +73,19 @@ export class LocalGameHost implements GameHost {
       case "castVote":
         g.castVote(cmd.playerId, cmd.verdict);
         break;
+      case "resolveLiability":
+        g.resolveLiability(cmd.prosecute);
+        break;
       case "borrow":
-        g.borrow(cmd.slotIndex, cmd.replacementCardId);
+        if (cmd.playerId !== undefined) g.borrowFor(cmd.playerId as number, cmd.slotIndex, cmd.replacementCardId);
+        else g.borrow(cmd.slotIndex, cmd.replacementCardId);
         break;
       case "returnBorrow":
-        g.returnBorrow(cmd.cardId);
+        if (cmd.playerId !== undefined) g.returnBorrowFor(cmd.playerId as number, cmd.cardId);
+        else g.returnBorrow(cmd.cardId);
+        break;
+      case "resolveMarketCounter":
+        g.resolveMarketCounter(cmd.veto);
         break;
       case "useSkill":
         g.useSkill(cmd.skillId as never, {

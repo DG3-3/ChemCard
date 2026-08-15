@@ -2,7 +2,7 @@
 import { computed, ref, watch } from "vue";
 import { useGameStore } from "../stores/game";
 import CardView from "./CardView.vue";
-import type { SkillId } from "@chemcard/engine";
+import { SKILLS, type SkillId } from "@chemcard/engine";
 
 const props = defineProps<{ skillId: SkillId }>();
 const emit = defineEmits<{ close: [] }>();
@@ -21,15 +21,28 @@ const targetPlayerId = ref<number | null>(null);
 const category = ref<"element" | "number">("element");
 const bannedFormula = ref("");
 const suggestion = ref("");
+/** 技能发动者（禁化学式可在他人回合由持有者发动，issue：#2；默认当前视角玩家） */
+const casterPlayerId = ref<number | null>(null);
 const errorMsg = ref("");
 
 const players = computed(() => snap.value?.players ?? []);
 const meIdx = computed(() => snap.value?.currentPlayerIdx ?? 0);
+/** 视角玩家（当前操作者） */
+const viewIdx = computed(() => store.viewPlayerId);
 
-/** 目标玩家选项（no-market / no-chemistry 排除自己；peek-draw 允许所有人） */
+/** 目标玩家选项（禁化学式排除发动者自己；禁化学式目标可为当前回合玩家） */
 const targetOptions = computed(() => {
-  const excludeSelf = isNoMarket || isNoChemistry;
-  return players.value.filter((p) => !excludeSelf || p.id !== meIdx.value);
+  const excludeSelf = isNoChemistry;
+  return players.value.filter((p) => !excludeSelf || p.id !== (casterPlayerId.value ?? viewIdx.value));
+});
+/** 发动者选项：持有该技能的玩家（禁化学式他人回合发动） */
+const casterOptions = computed(() => {
+  const sid = props.skillId;
+  const assign = store.game?.config.skillAssignments ?? {};
+  const holder = Object.entries(assign).find(([skill, pid]) => skill === sid && pid !== undefined);
+  if (!holder) return [];
+  const pid = holder[1] as number;
+  return players.value.filter((p) => p.id === pid);
 });
 
 // ---- 第二段（pending） ----
@@ -79,7 +92,7 @@ function confirmSetup() {
   errorMsg.value = "";
   const opts: Record<string, unknown> = {};
   if (isReorder) opts.deck = deck.value;
-  if (isPeekDraw || isNoMarket || isNoChemistry) {
+  if (isPeekDraw || isNoChemistry) {
     if (targetPlayerId.value === null) {
       errorMsg.value = "请选择目标玩家";
       return;
@@ -88,6 +101,8 @@ function confirmSetup() {
   }
   if (isPeekDraw) opts.category = category.value;
   if (isNoChemistry) {
+    if (casterPlayerId.value === null) casterPlayerId.value = viewIdx.value;
+    opts.casterPlayerId = casterPlayerId.value;
     if (!bannedFormula.value.trim()) {
       errorMsg.value = "请输入被禁化学式（如 CO2）";
       return;
@@ -120,6 +135,7 @@ function cancelSkill() {
   <div class="skill-overlay">
     <div class="skill-card">
       <h3>{{ isReorder ? "看牌重排" : isPeekDraw ? "看牌抽/弃" : isNoMarket ? "禁市场" : "禁化学式" }}</h3>
+      <p class="desc" v-if="!pendingPhase">{{ SKILLS.find((s) => s.id === props.skillId)?.desc }}</p>
 
       <!-- 第二段：处理查看结果 -->
       <template v-if="pendingPhase">
@@ -206,8 +222,11 @@ function cancelSkill() {
         </template>
 
         <template v-if="isNoChemistry">
-          <p class="dim">禁止谁打出哪个化学式？（并给出替代方案，仅建议性质）</p>
+          <p class="dim">由谁发动？禁止谁打出哪个化学式？（并给出替代方案，仅建议性质）</p>
           <div class="col">
+            <select v-model.number="casterPlayerId">
+              <option v-for="p in casterOptions" :key="p.id" :value="p.id">发动者：{{ p.name }}</option>
+            </select>
             <select v-model.number="targetPlayerId">
               <option :value="null" disabled>选择目标玩家</option>
               <option v-for="p in targetOptions" :key="p.id" :value="p.id">{{ p.name }}</option>
@@ -243,6 +262,10 @@ function cancelSkill() {
   padding: 24px 32px;
   max-width: 520px;
   text-align: center;
+}
+.desc {
+  color: var(--warn);
+  font-size: 13px;
 }
 .dim {
   color: var(--text-dim);

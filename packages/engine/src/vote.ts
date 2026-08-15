@@ -4,13 +4,16 @@
 
 export type Verdict = "continue" | "unreasonable";
 
+/** 投票触发方式：系统判不合法 / 玩家质疑 / 冒险责任追究（issue：#4） */
+export type VoteTrigger = "system" | "player" | "liability";
+
 export interface VoteSession {
   id: number;
   /** 触发方式 */
-  trigger: "system" | "player";
+  trigger: VoteTrigger;
   /** 质疑发起者（可选质疑者，issue：#9） */
   challengerPlayerId: number | null;
-  /** 被质疑者（判不合理时吃粉牌） */
+  /** 被质疑者（判不合理时吃粉牌；liability 时为被追究的冒险者） */
   targetPlayerId: number;
   /** 被质疑对象描述（用于弹窗展示） */
   description: string;
@@ -29,7 +32,7 @@ export interface VoteSession {
 export function createVote(
   id: number,
   numPlayers: number,
-  trigger: "system" | "player",
+  trigger: VoteTrigger,
   targetPlayerId: number,
   description: string,
   timeoutMs: number,

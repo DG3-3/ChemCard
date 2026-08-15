@@ -188,7 +188,8 @@ export function checkPlay(tokens: BoardToken[], intent: PlayIntent, ctx: Formula
     return { ok: false, reason: "场上没有可封口的化合物" };
   }
   if (!ctx.hasExact(current.composition)) {
-    return { ok: false, reason: "当前化合物未完成（需与真实化合物完全匹配）" };
+    // 未完成 → 允许冒险落场并触发全员投票（issue：#7）
+    return { ok: true, vote: true, reason: "当前化合物未完成（需与真实化合物完全匹配）" };
   }
   if (intent.symbol === "=" && parsed.equalsPlayed) {
     return { ok: false, reason: "等号全场唯一" };

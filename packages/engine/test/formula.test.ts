@@ -153,12 +153,13 @@ describe("出牌检查（FR-3.3.1/3.3.3/3.3.4）", () => {
     expect(ctx.hasCover(comp4!)).toBe(true); // CuSO4
   });
 
-  it("+ 需当前化合物完整（精确匹配）", () => {
+  it("+ 需当前化合物完整（精确匹配）；未完成时可冒险（issue：#7）", () => {
     const complete = [t(el("Cu")), t(num(1)), t(el("S"))]; // CuS 精确
     expect(checkPlay(complete, { kind: "symbol", card: sym("+"), symbol: "+" }, ctx).ok).toBe(true);
     const partial = [t(el("Cu")), t(num(1)), t(el("S")), t(num(1)), t(el("O"))]; // CuSO 非精确
     const r = checkPlay(partial, { kind: "symbol", card: sym("+"), symbol: "+" }, ctx);
-    expect(r.ok).toBe(false);
+    expect(r.ok).toBe(true);
+    expect(r.vote).toBe(true);
     expect(r.reason).toContain("未完成");
   });
 
