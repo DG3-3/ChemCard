@@ -6,6 +6,10 @@ on:
     tags: ["v*"]
   workflow_dispatch:
 
+# tauri-action 创建 GitHub Release 需要写权限（GITHUB_TOKEN 默认 read-only）
+permissions:
+  contents: write
+
 jobs:
   build:
     name: 打包 ${{ matrix.platform }}
@@ -47,10 +51,10 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          # 仅 tag 触发时创建 Release；手动运行时只构建上传 artifact
+          # 仅 tag 触发时创建 Release；手动运行/分支推送只构建并上传 artifact（不碰 Release）
           tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
-          releaseName: ChemCard ${{ github.ref_name }}
-          releaseBody: "ChemCard 桌面版自动构建（tuji 图标 · Windows/Linux）\n\n- Windows：下载 .msi / .exe 安装包\n- Linux：下载 .deb（`sudo dpkg -i ChemCard_*.deb`）"
+          releaseName: ${{ startsWith(github.ref, 'refs/tags/') && format('ChemCard {0}', github.ref_name) || '' }}
+          releaseBody: ${{ startsWith(github.ref, 'refs/tags/') && 'ChemCard 桌面版自动构建：Windows 下载 msi/exe，Linux 下载 deb（sudo dpkg -i 安装）' || '' }}
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}
