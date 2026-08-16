@@ -1,0 +1,56 @@
+name: Release
+
+# 触发：推送 v* tag（打正式版）或手动运行（测试构建）
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: 打包 ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: ubuntu-latest
+            args: --bundles deb
+          - platform: windows-latest
+            args: --bundles nsis,msi
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust 工具链
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: dtolnay/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Linux 系统依赖（webkit2gtk 等）
+        if: matrix.platform == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - name: 安装依赖
+        run: npm ci
+
+      - name: 构建并发布（tauri-action）
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          # 仅 tag 触发时创建 Release；手动运行时只构建上传 artifact
+          tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
+          releaseName: ChemCard ${{ github.ref_name }}
+          releaseBody: "ChemCard 桌面版自动构建（tuji 图标 · Windows/Linux）\n\n- Windows：下载 .msi / .exe 安装包\n- Linux：下载 .deb（`sudo dpkg -i ChemCard_*.deb`）"
+          releaseDraft: true
+          prerelease: false
+          args: ${{ matrix.args }}
