@@ -5,3 +5,7 @@ dist/
 *.tsbuildinfo
 AGENTS.md
 docs/issue.md
+
+# Tauri / Rust
+src-tauri/target/
+src-tauri/gen/

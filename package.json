@@ -14,9 +14,14 @@
     "build": "npm run typecheck --workspaces --if-present && npm run build --workspace @chemcard/web",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
-    "build:data": "tsx scripts/build-cards.ts && tsx scripts/build-compound-index.ts"
+    "build:data": "tsx scripts/build-cards.ts && tsx scripts/build-compound-index.ts",
+    "tauri": "tauri",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build",
+    "tauri:build:deb": "tauri build --bundles deb"
   },
   "devDependencies": {
+    "@tauri-apps/cli": "^2.11.4",
     "@types/node": "^26.2.0",
     "tsx": "^4.19.2",
     "typescript": "^5.7.3",

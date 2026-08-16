@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect } from "vitest";
 import { Game, type GamePhase } from "../src/game";
 import { CompoundIndex, type CompoundIndexData } from "../src/compounds";
 import { loadCards } from "../src/cards";
@@ -27,12 +27,6 @@ function setHand(g: Game, playerId: number, cards: Card[]) {
   const p = g.players[playerId]!;
   p.hand = [...cards];
 }
-function findInHand(g: Game, playerId: number, name: string): Card {
-  const c = g.players[playerId]!.hand.find((x) => x.name === name);
-  if (!c) throw new Error(`手牌中无 ${name}`);
-  return c;
-}
-
 describe("开局（FR-3.1.3/3.2.2）", () => {
   it("2 人局：手牌 5/3/2，市场 2 张", () => {
     const g = makeGame(2);
@@ -488,7 +482,6 @@ describe("技能系统（FR-3.8，D-32 独占分配 + issue：#2 修订）", () 
 
   it("看牌重排：任意牌堆顶 3 张、任意调换顺序（issue：#2-1）", () => {
     const g = makeGame(2, { skillsEnabled: true, skillAssignments: { "peek-reorder": 0 } });
-    const p0 = g.players[0]!;
     g.finishTurnStart();
     const before = g.decks.number.pile.length;
     const r = g.useSkill("peek-reorder", { deck: "number" });
@@ -532,15 +525,17 @@ describe("技能系统（FR-3.8，D-32 独占分配 + issue：#2 修订）", () 
     g.currentPlayerIdx = 1;
     g.phase = "play";
     const p1 = g.currentPlayer;
-    const cu = allCards.find((c) => c.type === "element" && c.element === "Cu")!;
-    g.board = [{ card: cu, playerId: 0, value: 0 }];
-    const h = allCards.find((c) => c.type === "element" && c.element === "H")!;
+    const hs = allCards.filter((c) => c.type === "element" && c.element === "H");
+    g.board = [{ card: hs[0]!, playerId: 0, value: 0 }]; // 场上已有 H → 手牌 H 再打为同元素冒险
+    const h = hs[1]!;
     p1.hand = [h];
     expect(g.useSkill("ph10-number").ok).toBe(true);
     // H 不再作为数字 1 打出（0.1 → 跳过）
     expect(g.legalPlays().some((o) => o.skill === "ph10" && o.value === 1)).toBe(false);
-    const skipOpt = g.legalPlays().find((o) => o.skill === "ph10-skip");
-    expect(skipOpt).toBeTruthy();
+    // 问题7：ph10-skip 不入 legalPlays（否则阻塞「无法出牌」结算）
+    expect(g.legalPlays().some((o) => o.skill === "ph10-skip")).toBe(false);
+    expect(g.cannotPlay().ok).toBe(true); // 打不出真实合法牌 → 可进入结算吃 pH
+    g.phase = "play"; // 恢复（cannotPlay 已切 settlement）
     expect(g.playCard(h.instanceId, { ph10Skip: true }).ok).toBe(true);
     expect(g.board).toHaveLength(1); // H 未落场
     // 用元素牌代替数字牌：H 必须打出（弃入弃牌堆）
@@ -551,8 +546,6 @@ describe("技能系统（FR-3.8，D-32 独占分配 + issue：#2 修订）", () 
 
   it("看牌抽/弃：指定一人查看 3 张元素，抽取一张并给出同类牌（issue：#2-3）", () => {
     const g = makeGame(2, { skillsEnabled: true, skillAssignments: { "peek-draw": 0 } });
-    g.finishTurnStart();
-    const p0 = g.currentPlayer;
     const o = allCards.find((c) => c.type === "element" && c.element === "O")!;
     const n = allCards.find((c) => c.type === "element" && c.element === "N")!;
     const s = allCards.find((c) => c.type === "element" && c.element === "S")!;
@@ -936,6 +929,58 @@ describe("符号牌冒险（issue：#7）", () => {
   });
 });
 
+describe("自由分配模型（用户修订）", () => {
+  /** 每步将回合拨回 p 并进入出牌阶段（D-09：每回合一张牌，跨回合构造） */
+  const playAs = (g: Game, p: (typeof g.players)[number], card: Card) => {
+    g.currentPlayerIdx = p.id;
+    g.phase = "play";
+    return g.playCard(card.instanceId);
+  };
+
+  it("H 2 4 S O：数字先行→补元素→可封口 H₂SO₄（顺序自由）", () => {
+    const g = makeGame(2);
+    const p0 = g.players[0]!;
+    const H = allCards.find((c) => c.type === "element" && c.element === "H")!;
+    const S = allCards.find((c) => c.type === "element" && c.element === "S")!;
+    const O = allCards.find((c) => c.type === "element" && c.element === "O")!;
+    const n2 = allCards.find((c) => c.type === "number" && c.value === 2)!;
+    const n4 = allCards.find((c) => c.type === "number" && c.value === 4)!;
+    const plus = allCards.find((c) => c.type === "symbol" && c.symbol === "+")!;
+    p0.hand = [H, n2, n4, S, O, plus];
+    g.board = [];
+    // 顺序自由：H → 2 → 4（数字先行，overflow 放行）→ S → O → +
+    expect(playAs(g, p0, H).ok).toBe(true);
+    expect(playAs(g, p0, n2).ok).toBe(true);
+    const r4 = playAs(g, p0, n4);
+    expect(r4.ok).toBe(true); // 数字多于元素：暂放行
+    expect((r4 as { vote?: boolean }).vote ?? false).toBe(false);
+    expect(playAs(g, p0, S).ok).toBe(true);
+    expect(playAs(g, p0, O).ok).toBe(true);
+    // 封口 +：当前化合物存在精确匹配（H₂SO₄）
+    const rPlus = playAs(g, p0, plus);
+    expect(rPlus.ok).toBe(true);
+    expect((rPlus as { vote?: boolean }).vote ?? false).toBe(false);
+  });
+
+  it("Cu 2 3：数字多于元素不可解析 → 无法封口（冒险投票）", () => {
+    const g = makeGame(2);
+    const p0 = g.players[0]!;
+    const Cu = allCards.find((c) => c.type === "element" && c.element === "Cu")!;
+    const n2 = allCards.find((c) => c.type === "number" && c.value === 2)!;
+    const n3 = allCards.find((c) => c.type === "number" && c.value === 3)!;
+    const plus = allCards.find((c) => c.type === "symbol" && c.symbol === "+")!;
+    p0.hand = [Cu, n2, n3, plus];
+    g.board = [];
+    expect(playAs(g, p0, Cu).ok).toBe(true);
+    expect(playAs(g, p0, n2).ok).toBe(true);
+    expect(playAs(g, p0, n3).ok).toBe(true); // 放行（数字先行）
+    // 封口 +：数字 2 > 元素 1 → 不可解析 → 冒险投票
+    const r = playAs(g, p0, plus);
+    expect(r.ok).toBe(true);
+    expect(g.phase).toBe("vote");
+  });
+});
+
 describe("数字绝对值+1 叠加（issue：#8）", () => {
   it("多张惩罚叠加（2 张 → +2）", () => {
     const g = makeGame(2);
@@ -987,8 +1032,8 @@ describe("冒险责任追究（issue：#4）", () => {
 
   it("系统投票判不合理 → 提供追究选择；选择直接吃粉", () => {
     const g = makeGame(2);
-    const { p0, cu3 } = setup(g);
     const p1 = g.players[1]!;
+    const { cu3 } = setup(g);
     g.currentPlayerIdx = 1;
     g.phase = "play";
     p1.hand = [cu3];
@@ -1088,10 +1133,93 @@ describe("出牌阶段可进市场（issue：#6）", () => {
   });
 });
 
+describe("市场借牌后手牌数量（问题3 复现）", () => {
+  const elementCard = (el: string) => allCards.find((c) => c.type === "element" && c.element === el)!;
+
+  it("借牌（抵押元素）→ 打出借牌 → 手牌/补牌/市场槽位一致", () => {
+    const g = makeGame(2);
+    const p0 = g.players[0]!;
+    const slot = g.market.slots[0]!;
+    const pledge = elementCard("Cu");
+    p0.hand = [pledge];
+    expect(g.borrow(0, pledge.instanceId).ok).toBe(true);
+    const borrowed = p0.borrowedCard!;
+    // 借牌后：手牌 1（借牌），抵押牌在市场槽位
+    expect(p0.hand).toHaveLength(1);
+    expect(slot.replacement?.instanceId).toBe(pledge.instanceId);
+    // 打出借牌（作为元素落场）
+    g.phase = "play";
+    g.board = [];
+    expect(g.playCard(borrowed.instanceId).ok).toBe(true);
+    // 打出借牌 → clearBorrow：抵押牌弃掉、市场补牌、借牌关系解除
+    expect(p0.borrowedCard).toBeNull();
+    expect(p0.borrowSlotIndex).toBeNull();
+    expect(slot.card).not.toBeNull(); // 市场已补牌
+    expect(slot.replacement).toBeNull();
+    // 回合结束补牌：元素补回基准 5（本回合打出 1 张），数字/符号也补回基准
+    expect(p0.cardsOfType("element").length).toBe(5);
+    expect(p0.cardsOfType("number").length).toBe(3);
+    expect(p0.cardsOfType("symbol").length).toBe(2);
+  });
+
+  it("借牌（抵押数字）→ 打出借牌 → 数字手牌不变、元素补回", () => {
+    const g = makeGame(2);
+    const p0 = g.players[0]!;
+    const numPledge = allCards.find((c) => c.type === "number")!;
+    p0.hand = [numPledge];
+    expect(g.borrow(0, numPledge.instanceId).ok).toBe(true);
+    const borrowed = p0.borrowedCard!;
+    g.phase = "play";
+    g.board = [];
+    expect(g.playCard(borrowed.instanceId).ok).toBe(true);
+    expect(p0.borrowedCard).toBeNull();
+    // 数字：抵押 1 → 弃掉（clearBorrow）→ 补回 3
+    expect(p0.cardsOfType("number").length).toBe(3);
+    expect(p0.cardsOfType("element").length).toBe(5);
+  });
+
+  it("借牌 → 作为替代元素打出（抵用）→ 手牌数量不受影响", () => {
+    const g = makeGame(2);
+    const p0 = g.players[0]!;
+    const slot = g.market.slots[0]!;
+    // 把一张限制牌（special.kind === "restricted"）放入市场槽位，借走它
+    const restricted = allCards.find((c) => c.type === "element" && c.special.kind === "restricted")!;
+    slot.card = restricted;
+    const pledge = allCards.find((c) => c.type === "element" && c.element === "Cu")!;
+    p0.hand = [pledge];
+    expect(g.borrow(0, pledge.instanceId).ok).toBe(true);
+    const borrowed = p0.borrowedCard!;
+    const sub = (restricted.special as { kind: "restricted"; substitute: string[] }).substitute[0]!;
+    // 借来的限制牌作为替代元素打出（抵用，D-35）
+    g.phase = "play";
+    g.board = [];
+    expect(g.playCard(borrowed.instanceId, { element: sub }).ok).toBe(true);
+    expect(p0.borrowedCard).toBeNull();
+    expect(p0.cardsOfType("element").length).toBe(5); // 元素补回基准
+    expect(g.board[g.board.length - 1]?.asElement).toBe(sub);
+  });
+
+  it("借牌未打出、打出普通元素 → 借牌保留，补牌不缩水", () => {
+    const g = makeGame(2);
+    const p0 = g.players[0]!;
+    const pledge = elementCard("Cu");
+    const other = elementCard("O");
+    p0.hand = [pledge, other];
+    expect(g.borrow(0, pledge.instanceId).ok).toBe(true);
+    const borrowed = p0.borrowedCard!;
+    // 打出普通元素 O（非借牌）
+    g.phase = "play";
+    g.board = [];
+    expect(g.playCard(other.instanceId).ok).toBe(true);
+    // 借牌仍在手；补牌：手牌（含借牌）补至基准 5
+    expect(p0.hand.map((c) => c.instanceId)).toContain(borrowed.instanceId);
+    expect(p0.cardsOfType("element").length).toBe(5);
+  });
+});
+
 describe("他人回合借市场与禁化学式（issue：#2/#7）", () => {
   it("视角玩家可在他人回合借市场；no-market 惩罚仍约束本人", () => {
     const g = makeGame(2);
-    const p0 = g.players[0]!;
     const p1 = g.players[1]!;
     const slot = g.market.slots[0]!;
     const pledge = allCards.find((c) => c.type === "element" && c.element !== slot.card!.element)!;
@@ -1159,5 +1287,129 @@ describe("队伍自定义（issue：#5）", () => {
     ).toThrow();
     expect(() => makeGame(4, { teamMode: true, teams: [{ playerIds: [0, 1, 2, 3, 4] }] })).toThrow(); // 5 人队
     expect(() => makeGame(4, { teamMode: true, teams: [{ playerIds: [0] }] })).toThrow(); // 未覆盖
+  });
+});
+
+describe("limit:* 超限当场弃牌（问题6）", () => {
+  it("吃 limit:number 且数字手牌超上限 → discard 阶段弃牌后继续结算", () => {
+    const g = makeGame(2);
+    const p0 = g.players[0]!;
+    // 手牌 3 张数字 + 1 元素；方式二弃**元素**（数字数不变）→ 吃 limit:number（3→2）→ 3 > 2 触发弃牌
+    const nums = allCards.filter((c) => c.type === "number").slice(0, 3);
+    const el = allCards.find((c) => c.type === "element" && c.element === "Cu")!;
+    setHand(g, 0, [...nums, el]);
+    const limitCard = allCards.find((c) => c.type === "penalty" && c.effect === "limit:number")!;
+    g.decks.penalty.pile = [limitCard];
+    g.phase = "settlement";
+    expect(g.settle(2, el.instanceId).ok).toBe(true);
+    expect(g.phase).toBe("discard");
+    expect(g.discardPending).toMatchObject({ playerId: 0, type: "number", count: 1 });
+    // 数量/类型校验
+    expect(g.resolveDiscard([]).ok).toBe(false);
+    expect(g.resolveDiscard([nums[0]!.instanceId, nums[1]!.instanceId]).ok).toBe(false);
+    // 正确弃 1 张 → 恢复结算尾部（endRound → 新回合）
+    expect(g.resolveDiscard([nums[0]!.instanceId]).ok).toBe(true);
+    expect(g.phase).toBe("turn-start");
+    expect(p0.cardsOfType("number")).toHaveLength(2);
+    expect(g.decks.number.discard.some((c) => c.instanceId === nums[0]!.instanceId)).toBe(true);
+  });
+
+  it("方式二弃掉一张数字后数字数不超新上限 → 结算不中断", () => {
+    const g = makeGame(2);
+    const p0 = g.players[0]!;
+    // 手牌 3 张数字 + 1 元素；方式二弃**数字**（弃后补回 1 张数字 → 仍 3）→ 仍触发 discard
+    const nums = allCards.filter((c) => c.type === "number").slice(0, 3);
+    const el = allCards.find((c) => c.type === "element" && c.element === "Cu")!;
+    setHand(g, 0, [...nums, el]);
+    const limitCard = allCards.find((c) => c.type === "penalty" && c.effect === "limit:number")!;
+    g.decks.penalty.pile = [limitCard];
+    g.phase = "settlement";
+    expect(g.settle(2, nums[0]!.instanceId).ok).toBe(true);
+    expect(g.phase).toBe("discard");
+    expect(g.discardPending).toMatchObject({ count: 1 });
+    expect(g.resolveDiscard([nums[1]!.instanceId]).ok).toBe(true);
+    expect(g.phase).toBe("turn-start");
+    expect(p0.cardsOfType("number")).toHaveLength(2);
+  });
+
+  it("吃 limit:number 后数字手牌仍超上限 → 进入 discard，弃牌后恢复结算", () => {
+    const g = makeGame(2);
+    const p0 = g.players[0]!;
+    // 手牌 3 张数字；方式二弃一张**元素**（不减少数字数）→ 吃 limit:number 后仍 3 > 2
+    const nums = allCards.filter((c) => c.type === "number").slice(0, 3);
+    const el = allCards.find((c) => c.type === "element" && c.element === "Cu")!;
+    setHand(g, 0, [...nums, el]);
+    const limitCard = allCards.find((c) => c.type === "penalty" && c.effect === "limit:number")!;
+    g.decks.penalty.pile = [limitCard];
+    g.phase = "settlement";
+    expect(g.settle(2, el.instanceId).ok).toBe(true);
+    // 进入 discard：需弃 1 张数字
+    expect(g.phase).toBe("discard");
+    expect(g.discardPending).toMatchObject({ playerId: 0, type: "number", count: 1 });
+    // 数量/类型校验
+    expect(g.resolveDiscard([]).ok).toBe(false);
+    expect(g.resolveDiscard([nums[0]!.instanceId, nums[1]!.instanceId]).ok).toBe(false); // 数量不符
+    // 正确弃 1 张 → 恢复结算尾部（endRound → 新回合）
+    expect(g.resolveDiscard([nums[0]!.instanceId]).ok).toBe(true);
+    expect(g.phase).toBe("turn-start");
+    expect(p0.cardsOfType("number")).toHaveLength(2);
+    expect(g.decks.number.discard.some((c) => c.instanceId === nums[0]!.instanceId)).toBe(true);
+  });
+
+  it("借牌导致的临时超限不触发弃牌（仅惩罚瞬间检查）", () => {
+    const g = makeGame(2);
+    const p0 = g.players[0]!;
+    // 已有 limit:number（上限 2）且手牌 3 数字（如借牌/遗留）→ 不主动要求弃
+    p0.addPenalty({ id: "ln", defId: "P01", name: "数字上限-1", effect: "limit:number", duration: "permanent", roundsLeft: null, acquiredRound: 1 });
+    const nums = allCards.filter((c) => c.type === "number").slice(0, 3);
+    const el = allCards.find((c) => c.type === "element" && c.element === "Cu")!;
+    setHand(g, 0, [...nums, el]);
+    g.phase = "settlement";
+    g.decks.penalty.pile = [allCards.find((c) => c.type === "penalty" && c.effect === "ph:+1.5")!];
+    expect(g.settle(2, el.instanceId).ok).toBe(true); // 吃 ph:+1.5（非 limit）→ 不触发弃牌
+    expect(g.phase).not.toBe("discard");
+  });
+});
+
+describe("粉牌历史（问题5）", () => {
+  it("吃粉牌记录历史：持续类 active、一次性类 once", () => {
+    const g = makeGame(2);
+    const p0 = g.players[0]!;
+    const metalOnly = allCards.find((c) => c.type === "penalty" && c.effect === "metal-only")!;
+    const draw2 = allCards.find((c) => c.type === "penalty" && c.effect === "draw2")!;
+    const ph15 = allCards.find((c) => c.type === "penalty" && c.effect === "ph:+1.5")!;
+    // draw 为尾抽：先抽 draw2 → 连锁抽 ph15、metalOnly
+    g.decks.penalty.pile = [ph15, metalOnly, draw2];
+    g.phase = "settlement";
+    const el = allCards.find((c) => c.type === "element" && c.element === "Cu")!;
+    setHand(g, 0, [el]);
+    expect(g.settle(2, el.instanceId).ok).toBe(true);
+    expect(p0.pinkHistory).toHaveLength(3);
+    const byName = new Map(p0.pinkHistory.map((h) => [h.name, h.status]));
+    expect(byName.get(metalOnly.name)).toBe("active");
+    expect(byName.get(ph15.name)).toBe("once");
+    expect(byName.get(draw2.name)).toBe("once");
+  });
+
+  it("限期惩罚到期 → 历史标记 expired", () => {
+    const g = makeGame(2);
+    const p0 = g.players[0]!;
+    const metalOnly = allCards.find((c) => c.type === "penalty" && c.effect === "metal-only")!;
+    g.decks.penalty.pile = [metalOnly];
+    g.phase = "settlement";
+    const el = allCards.find((c) => c.type === "element" && c.element === "Cu")!;
+    setHand(g, 0, [el]);
+    expect(g.settle(2, el.instanceId).ok).toBe(true);
+    expect(p0.hasPenalty("metal-only")).toBe(true);
+    expect(p0.pinkHistory[0]?.status).toBe("active");
+    // 三轮递减（持有者回合）后到期：个人模式 roundOf = round（全局轮次）
+    expect(g.round).toBe(2); // settle 已结束一轮
+    const tick = (g as unknown as { tickHolderPenalties(p: typeof p0): void }).tickHolderPenalties.bind(g);
+    for (let i = 0; i < 3; i++) {
+      tick(p0);
+      g.round++;
+    }
+    expect(p0.hasPenalty("metal-only")).toBe(false);
+    expect(p0.pinkHistory[0]?.status).toBe("expired");
   });
 });

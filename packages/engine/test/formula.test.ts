@@ -13,6 +13,7 @@ const idx = CompoundIndex.fromData({
     { e: ["Cu", "S"], s: { Cu: 1, S: 1 } },
     { e: ["Cu", "O", "S"], s: { Cu: 1, O: 4, S: 1 } },
     { e: ["C", "Cu", "H", "O"], s: { C: 1, Cu: 2, H: 2, O: 5 } },
+    { e: ["H", "O", "S"], s: { H: 2, O: 4, S: 1 } },
   ],
 } as CompoundIndexData);
 
@@ -81,15 +82,26 @@ describe("化学式解析（FR-3.3.2/3.3.7）", () => {
     expect(r.reason).toContain("已在当前化合物");
   });
 
-  it("重复元素落场后：下标按各次出现累加（D-22 放宽）", () => {
-    // [Cu 2 O 2 O]：第二个 O 隐式 1 → O = 2+1 = 3
+  it("重复元素：无数字时按出现次数隐含（D-34）；有数字时数字替换该元素下标", () => {
+    // [Cu 2 O 2 O]：O 出现两次隐含 2，数字 2 分配给 O → {Cu:2, O:2}
     const tokens = [t(el("Cu")), t(num(2)), t(el("O")), t(num(2)), t(el("O"))];
     const parsed = parseBoard(tokens);
-    expect(parsed.current!.composition).toEqual({ Cu: 2, O: 3 });
-    // [O 2 O 3]：两个 O 分别分配 2 与 3 → O = 5
-    const tokens2 = [t(el("O")), t(num(2)), t(el("O")), t(num(3))];
-    const parsed2 = parseBoard(tokens2);
-    expect(parsed2.current!.composition).toEqual({ O: 5 });
+    expect(parsed.current!.composition).toEqual({ Cu: 2, O: 2 });
+    // [O O]：无数字 → 隐含 2
+    const parsedNoNum = parseBoard([t(el("O")), t(el("O"))]);
+    expect(parsedNoNum.current!.composition).toEqual({ O: 2 });
+  });
+
+  it("数字多于元素：不可解析（不能累加，Cu 2 3 ≠ Cu₅）", () => {
+    const tokens = [t(el("Cu")), t(num(2)), t(num(3))];
+    const parsed = parseBoard(tokens);
+    // 默认分配只分第 1 张数字（2→Cu），第 2 张无处可去 → {Cu:2}
+    expect(parsed.current!.composition).toEqual({ Cu: 2 });
+    const r = checkPlay(tokens, { kind: "number", card: num(3), value: 3 }, ctx);
+    expect(r.ok).toBe(true); // 数字先行放行（等待元素补齐）
+    expect(r.vote).toBeUndefined();
+    const after = compositionAfter([t(el("Cu")), t(num(2))], { kind: "number", card: num(3), value: 3 }, ctx);
+    expect(after.overflow).toBe(true);
   });
 
   it("替代元素按打出时的元素计入化合物（issue：#5：手牌被当作不同元素）", () => {
@@ -104,18 +116,42 @@ describe("化学式解析（FR-3.3.2/3.3.7）", () => {
 
   it("compositionAfter 携带替代元素（与 board token 一致）", () => {
     const tokens: BoardToken[] = [];
-    const comp = compositionAfter(tokens, { kind: "element", card: el("C", 0.2, "C-仅非金属，Fe"), element: "Fe", ph: 0.2 });
-    expect(comp).toEqual({ Fe: 1 });
+    // 替代为 Cu（{Cu:1} 可被 CuS 覆盖）→ 返回匹配组成
+    const comp = compositionAfter(tokens, { kind: "element", card: el("C", 0.2, "C-仅非金属，Cu"), element: "Cu", ph: 0.2 }, ctx).composition;
+    expect(comp).toEqual({ Cu: 1 });
   });
 
-  it("数字牌不能多于元素牌（化合物首牌必须是元素）", () => {
+  it("自由分配：H 2 4 S O 与 H 2 S O 4 均可解析为 H₂SO₄（顺序自由）", () => {
+    // H 2 4 S O：数字先行，最终分配 2→H、4→O → {H:2, S:1, O:4}
+    const seq1 = [t(el("H")), t(num(2)), t(num(4)), t(el("S")), t(el("O"))];
+    const p1 = parseBoard(seq1);
+    evaluateBoard({ ...p1 }, ctx);
+    expect(p1.current!.complete).toBe(true);
+    expect(p1.current!.composition).toEqual({ H: 2, S: 1, O: 4 });
+    // H 2 S O 4：数字各跟元素
+    const seq2 = [t(el("H")), t(num(2)), t(el("S")), t(el("O")), t(num(4))];
+    const p2 = parseBoard(seq2);
+    evaluateBoard({ ...p2 }, ctx);
+    expect(p2.current!.complete).toBe(true);
+    expect(p2.current!.composition).toEqual({ H: 2, S: 1, O: 4 });
+  });
+
+  it("数字牌可先行（1 元素 + 2 数字不拒绝，问题8/自由分配）；首牌必须是元素", () => {
+    // 无化合物直接打数字 → 拒绝
     const r0 = checkPlay([], { kind: "number", card: num(2), value: 2 }, ctx);
     expect(r0.ok).toBe(false);
-    expect(r0.reason).toContain("超过该化合物的元素数量");
-    const tokens = [t(el("O")), t(num(2))];
-    const r2 = checkPlay(tokens, { kind: "number", card: num(3), value: 3 }, ctx);
-    expect(r2.ok).toBe(false);
-    expect(r2.reason).toContain("超过该化合物的元素数量");
+    expect(r0.reason).toContain("数字牌前没有化合物");
+    // 1 元素 + 2 数字：不拒绝（overflow 放行，等元素补齐）
+    const tokens = [t(el("H")), t(num(2))];
+    const r2 = checkPlay(tokens, { kind: "number", card: num(4), value: 4 }, ctx);
+    expect(r2.ok).toBe(true);
+    expect(r2.vote).toBeUndefined();
+    // 补元素后可完整解析
+    const full = [...tokens, t(num(4)), t(el("S")), t(el("O"))];
+    const p = parseBoard(full);
+    evaluateBoard({ ...p }, ctx);
+    expect(p.current!.complete).toBe(true);
+    expect(p.current!.composition).toEqual({ H: 2, S: 1, O: 4 });
   });
 });
 
@@ -123,16 +159,17 @@ describe("出牌检查（FR-3.3.1/3.3.3/3.3.4）", () => {
   it("化合物首牌不能是数字牌", () => {
     const r = checkPlay([], { kind: "number", card: num(2), value: 2 }, ctx);
     expect(r.ok).toBe(false);
-    expect(r.reason).toContain("超过该化合物的元素数量");
+    expect(r.reason).toContain("数字牌前没有化合物");
   });
 
   it("化学不合法 → 允许落场但标记投票（FR-3.5.1）", () => {
-    // 场上 Cu₂O₂（无法被覆盖）
+    // 场上 Cu₂O₂ + S（无任何可覆盖分配）
     const tokens = [t(el("Cu")), t(num(2)), t(el("O")), t(num(2))];
     const r = checkPlay(tokens, { kind: "element", card: el("S"), element: "S", ph: 0.3 }, ctx);
     expect(r.ok).toBe(true);
-    const comp = compositionAfter(tokens, { kind: "element", card: el("S"), element: "S", ph: 0.3 });
-    expect(ctx.hasCover(comp!)).toBe(false);
+    const after = compositionAfter(tokens, { kind: "element", card: el("S"), element: "S", ph: 0.3 }, ctx);
+    expect(after.covered).toBe(false);
+    expect(after.composition).toBeNull();
   });
 
   it("合法扩展：CuS → CuSO₄ 过程均可覆盖", () => {
@@ -143,12 +180,12 @@ describe("出牌检查（FR-3.3.1/3.3.3/3.3.4）", () => {
     const rO = checkPlay(tokens, { kind: "element", card: el("O"), element: "O", ph: 0.2 }, ctx);
     expect(rO.ok).toBe(true);
     const tokens2 = [t(el("Cu")), t(num(1)), t(el("S")), t(num(1)), t(el("O"))];
-    const compO = compositionAfter(tokens2, { kind: "element", card: el("O"), element: "O", ph: 0.2 });
+    const compO = compositionAfter(tokens2, { kind: "element", card: el("O"), element: "O", ph: 0.2 }, ctx).composition;
     expect(ctx.hasCover(compO!)).toBe(true); // CuSO
     const r4 = checkPlay(tokens2, { kind: "number", card: num(4), value: 4 }, ctx);
     expect(r4).toEqual({ ok: true });
     const tokens3 = [t(el("Cu")), t(num(1)), t(el("S")), t(num(1)), t(el("O"))];
-    const comp4 = compositionAfter(tokens3, { kind: "number", card: num(4), value: 4 });
+    const comp4 = compositionAfter(tokens3, { kind: "number", card: num(4), value: 4 }, ctx).composition;
     expect(comp4).toEqual({ Cu: 1, S: 1, O: 4 });
     expect(ctx.hasCover(comp4!)).toBe(true); // CuSO4
   });

@@ -156,6 +156,9 @@ export const useGameStore = defineStore("game", {
     resolveMarketCounter(veto: boolean) {
       return this.run(() => this.game!.resolveMarketCounter(veto));
     },
+    resolveDiscard(cardIds: string[]) {
+      return this.run(() => this.game!.resolveDiscard(cardIds));
+    },
     useSkill(skillId: string, opts?: { deck?: "element" | "number" | "symbol"; targetPlayerId?: number; category?: "element" | "number"; bannedFormula?: string; suggestion?: string; casterPlayerId?: number }) {
       return this.run(() => this.game!.useSkill(skillId as never, opts));
     },

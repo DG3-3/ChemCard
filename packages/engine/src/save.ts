@@ -81,6 +81,14 @@ export interface SaveData {
   marketCounterPending: { borrowerId: number; slotIndex: number; pledgeCardId: string; borrowedCardId: string } | null;
   /** 禁市场询问超时时间戳（旧档无此字段 → 不超时，向后兼容） */
   marketCounterDeadline: number | null;
+  /** 待处理的强制弃牌（limit:* 超上限，问题6） */
+  discardPending: {
+    playerId: number;
+    type: "element" | "number" | "symbol";
+    count: number;
+    phaseBefore: string;
+    remaining: Array<{ type: "element" | "number" | "symbol"; count: number }>;
+  } | null;
   /** 冒险责任追踪（issue：#4） */
   riskyPassed: { playerId: number; cardIds: string[] } | null;
   /** 待处理的追究选择（issue：#4） */
@@ -102,6 +110,7 @@ export interface SaveData {
       roundsLeft: number | null;
       acquiredRound: number;
     }>;
+    pinkHistory: Array<{ id: string; defId: string; name: string; effect: string; acquiredRound: number; status: "active" | "once" | "expired" }>;
     borrowedCardId: string | null;
     borrowSlotIndex: number | null;
     borrowDeadlineRound: number | null;
@@ -170,6 +179,7 @@ export function serializeGame(game: Game): string {
     noChemistry: game.noChemistry,
     marketCounterPending: game.marketCounterPending ? { ...game.marketCounterPending } : null,
     marketCounterDeadline: game.marketCounterDeadline,
+    discardPending: game.discardPending ? { ...game.discardPending } : null,
     riskyPassed: game.riskyPassed ? { ...game.riskyPassed, cardIds: [...game.riskyPassed.cardIds] } : null,
     liabilityPending: game.liabilityPending
       ? {
@@ -195,6 +205,7 @@ export function serializeGame(game: Game): string {
       beakerCapacity: p.beakerCapacity,
       hand: p.hand.map(idOf).filter(Boolean) as string[],
       penalties: p.penalties.map((x) => ({ ...x })),
+      pinkHistory: p.pinkHistory.map((x) => ({ ...x })),
       borrowedCardId: idOf(p.borrowedCard),
       borrowSlotIndex: p.borrowSlotIndex,
       borrowDeadlineRound: p.borrowDeadlineRound,
@@ -278,6 +289,10 @@ export function deserializeGame(
     v.resolved = parsed.vote.resolved ?? false;
     game.vote = v;
   }
+  // 问题6：discard 阶段必须有待弃牌记录
+  if (game.phase === "discard" && !parsed.discardPending) {
+    return { ok: false, error: "存档损坏：弃牌阶段的存档缺少待弃牌记录" };
+  }
 
   for (const type of ["element", "number", "symbol", "penalty"] as const) {
     game.decks[type].pile = (parsed.deckPiles[type] ?? []).map(find).filter(Boolean) as Card[];
@@ -322,6 +337,13 @@ export function deserializeGame(
     ? { ...parsed.marketCounterPending }
     : null;
   game.marketCounterDeadline = parsed.marketCounterDeadline ?? null;
+  game.discardPending = parsed.discardPending
+    ? {
+        ...parsed.discardPending,
+        phaseBefore: (parsed.discardPending.phaseBefore ?? "settlement") as never,
+        remaining: parsed.discardPending.remaining ?? [],
+      }
+    : null;
   game.riskyPassed = parsed.riskyPassed
     ? { playerId: parsed.riskyPassed.playerId, cardIds: [...(parsed.riskyPassed.cardIds ?? [])] }
     : null;
@@ -355,6 +377,7 @@ export function deserializeGame(
     p.beakerCapacity = sp.beakerCapacity;
     p.hand = sp.hand.map(find).filter(Boolean) as Card[];
     p.penalties = sp.penalties.map((x) => ({ ...x }));
+    p.pinkHistory = (sp.pinkHistory ?? []).map((x) => ({ ...x }));
     p.borrowedCard = find(sp.borrowedCardId);
     p.borrowSlotIndex = sp.borrowSlotIndex;
     p.borrowDeadlineRound = sp.borrowDeadlineRound;

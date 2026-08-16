@@ -26,7 +26,6 @@ const casterPlayerId = ref<number | null>(null);
 const errorMsg = ref("");
 
 const players = computed(() => snap.value?.players ?? []);
-const meIdx = computed(() => snap.value?.currentPlayerIdx ?? 0);
 /** 视角玩家（当前操作者） */
 const viewIdx = computed(() => store.viewPlayerId);
 

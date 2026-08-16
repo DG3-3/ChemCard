@@ -16,10 +16,6 @@ export class ServerGameHost implements GameHost {
   readonly connected = false;
   private listeners: Array<(e: Event) => void> = [];
 
-  constructor(private readonly wsUrl: string) {
-    void wsUrl;
-  }
-
   send(_cmd: Command): void {
     // 二期实现：ws.send(JSON.stringify(cmd))
   }

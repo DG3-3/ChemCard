@@ -11,12 +11,6 @@
 import type { Card } from "./types";
 import type { Player, PenaltyInstance } from "./player";
 
-export const PENALTY_HEAVY_UPGRADE: Record<number, number> = {
-  0.2: 0.3,
-  0.3: 0.4,
-  0.4: 0.45,
-};
-
 /** 将惩罚牌应用到一个玩家（一次性/立即效果在此执行；持续效果入 penalties 列表）
  *  返回创建的惩罚记录（一次性/立即效果返回 null） */
 export function applyPenalty(player: Player, card: Card): PenaltyInstance | null {

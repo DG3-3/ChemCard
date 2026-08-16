@@ -36,6 +36,8 @@ export class Player {
   /** 组队模式所属队伍（setTeam 注入；null = 尚未设置） */
   private _team: TeamLike | null = null;
   penalties: PenaltyInstance[] = [];
+  /** 粉牌历史（问题5）：本局吃到的所有粉牌；active=生效中 / once=一次性已结算 / expired=限期已失效 */
+  pinkHistory: Array<{ id: string; defId: string; name: string; effect: string; acquiredRound: number; status: "active" | "once" | "expired" }> = [];
   /** 借来的市场牌（持有的元素牌之一） */
   borrowedCard: Card | null = null;
   /** 借牌来源槽位 */
@@ -117,6 +119,15 @@ export class Player {
   }
   addPenalty(p: PenaltyInstance): void {
     this.penalties.push(p);
+  }
+  /** 记录一条粉牌历史（问题5）；status 由调用方决定（once = 一次性/立即效果） */
+  addPinkHistory(rec: { id: string; defId: string; name: string; effect: string; acquiredRound: number; status: "active" | "once" | "expired" }): void {
+    this.pinkHistory.push(rec);
+  }
+  /** 标记某条粉牌历史已失效（限期惩罚到期，问题5） */
+  expirePinkHistory(id: string): void {
+    const r = this.pinkHistory.find((x) => x.id === id);
+    if (r) r.status = "expired";
   }
   /** 移除指定 id 的限期惩罚（到期） */
   removePenalty(id: string): void {

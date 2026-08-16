@@ -8,8 +8,9 @@ import SkillModal from "./SkillModal.vue";
 import ChallengeModal from "./ChallengeModal.vue";
 import LiabilityModal from "./LiabilityModal.vue";
 import MarketCounterModal from "./MarketCounterModal.vue";
+import DiscardModal from "./DiscardModal.vue";
 import SaveModal from "./SaveModal.vue";
-import { SKILLS, type SkillId } from "@chemcard/engine";
+import { SKILLS, isPh10SkipCard, type SkillId } from "@chemcard/engine";
 import type { Card, PlayOption, Compound, Team } from "@chemcard/engine";
 
 const store = useGameStore();
@@ -46,6 +47,25 @@ const piles = computed(() => {
     { key: "penalty", label: "惩罚", count: d.penalty, title: "惩罚牌堆 · 触发惩罚时摸取" },
   ];
 });
+
+/** 牌堆详情（问题2）：点击牌堆查看剩余种类与张数 */
+const pileDetail = ref<null | { key: string; label: string; items: Array<{ name: string; count: number }> }>(null);
+function openPile(key: string, label: string) {
+  const deck = store.game?.decks[key as "element" | "number" | "symbol" | "penalty"];
+  if (!deck) return;
+  const groups = new Map<string, number>();
+  for (const c of deck.pile) {
+    let name = c.name;
+    if (c.type === "element") name = c.element ?? c.name;
+    else if (c.type === "number") name = `数字 ${c.value}`;
+    else if (c.type === "symbol") name = c.symbol ?? "+";
+    groups.set(name, (groups.get(name) ?? 0) + 1);
+  }
+  const items = [...groups.entries()]
+    .map(([name, count]) => ({ name, count }))
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+  pileDetail.value = { key, label, items };
+}
 
 /** 烧杯填充色：pH 低（安全绿）→ 高（危险红），视觉即规则 */
 function phFill(pct: number): string {
@@ -117,12 +137,21 @@ function doPlay(opt: PlayOption) {
   }
 }
 
-// ---- 市场（按视角玩家操作，issue：#7） ----
-const currentBorrowableSlots = computed(() => {
-  const g = store.game;
-  if (!g) return [];
-  return g.market.borrowableSlots();
+/** 当前视角玩家能否用技能（pH×10 选 H）跳过本回合出牌（问题7：独立于合法出牌，不阻塞结算） */
+const canSkipPlay = computed(() => {
+  const s = snap.value;
+  if (!s || !isTurnView.value || s.phase !== "play") return false;
+  const p = s.players[viewPlayerId.value];
+  if (!p?.skillActive.ph10) return false;
+  return p.hand.some((c) => isPh10SkipCard(c));
 });
+const skipCardId = computed(() => {
+  const s = snap.value;
+  const p = s?.players[viewPlayerId.value];
+  return p?.hand.find((c) => isPh10SkipCard(c))?.instanceId ?? null;
+});
+
+// ---- 市场（按视角玩家操作，issue：#7） ----
 
 // ---- 质疑（可在任意玩家回合发动，可选质疑者/被质疑者） ----
 const challengeOpen = ref(false);
@@ -164,6 +193,27 @@ function pickPledge(card: Card) {
 }
 function doReturn(card: Card) {
   if (store.returnBorrow(card.instanceId, viewPlayerId.value)) marketAction.value = null;
+}
+
+/** 市场操作提示（问题4：借/还流程引导与不可操作原因） */
+const marketHint = computed(() => {
+  if (marketAction.value === "borrow") {
+    return selectedSlot.value === null ? "① 点击一个市场槽位选择要借的牌" : "② 点击手牌中的一张牌作为抵押（借走市场牌）";
+  }
+  if (marketAction.value === "return") return "点击手牌中的「同元素牌」或「抵用市场牌」归还借牌";
+  if (canBorrow.value || canReturn.value) return "可借牌：抵押一张手牌，借入一张市场元素牌（期限 3 轮）";
+  const p = snap.value?.players[viewPlayerId.value];
+  if (p?.borrowedCardId) return "已持有借牌（至多一张，先归还或打出）";
+  if (snap.value && snap.value.phase !== "turn-start" && snap.value.phase !== "play") return "仅出牌阶段可操作市场";
+  return "";
+});
+/** 该牌是否可作为归还牌（同元素或抵用市场牌，问题4：仅可归还的牌显示归还按钮） */
+function canReturnCard(card: Card): boolean {
+  if (!canReturn.value) return false;
+  if (card.type !== "element") return false;
+  const borrowed = store.game?.players[viewPlayerId.value]?.borrowedCard;
+  if (!borrowed) return false;
+  return card.element === borrowed.element || card.special.kind === "market";
 }
 
 // ---- 牌桌公式文本 ----
@@ -274,6 +324,17 @@ const skillEffectText = computed(() => {
 // ---- 组队 ----
 const teamLabel = (t: Team) =>
   t.playerIds.map((id) => snap.value?.players[id]?.name ?? `玩家${id + 1}`).join("、");
+
+// ---- 粉牌历史（问题5）：手牌下方展示吃粉记录 ----
+/** 按 defId 从卡牌数据找回完整卡（渲染 CardView 用） */
+function cardByDefId(defId: string): Card | null {
+  return store.game?.deps.cards.find((c) => c.defId === defId) ?? null;
+}
+/** 视角玩家的粉牌历史（含状态） */
+const pinkHistory = computed(() => snap.value?.players[viewPlayerId.value]?.pinkHistory ?? []);
+function pinkCard(rec: { defId: string }): Card | null {
+  return cardByDefId(rec.defId);
+}
 </script>
 
 <template>
@@ -291,9 +352,9 @@ const teamLabel = (t: Team) =>
       <button class="ghost sm" @click="backToMenu">退出</button>
     </header>
 
-    <!-- 牌堆资源条（issue：/frontend）：四叠实体牌堆 + 余量 -->
+    <!-- 牌堆资源条（issue：/frontend）：四叠实体牌堆 + 余量；点击查看详情（问题2） -->
     <div class="piles" aria-label="牌堆">
-      <div v-for="pl in piles" :key="pl.key" class="pile" :class="pl.key" :title="pl.title">
+      <div v-for="pl in piles" :key="pl.key" class="pile" :class="pl.key" :title="pl.title + '（点击查看剩余种类）'" @click="openPile(pl.key, pl.label)">
         <div class="stack">
           <span class="back b1"></span>
           <span class="back b2"></span>
@@ -319,14 +380,15 @@ const teamLabel = (t: Team) =>
         </div>
         <div v-if="snap.phase === 'turn-start' || snap.phase === 'play'" class="market-actions">
           <button v-if="canBorrow" :class="{ primary: marketAction === 'borrow' }" @click="marketAction = marketAction === 'borrow' ? null : 'borrow'">
-            {{ marketAction === "borrow" ? "选择抵押牌" : "借牌" }}
+            {{ marketAction === "borrow" ? "取消借牌" : "借牌" }}
           </button>
           <button v-if="canReturn" :class="{ primary: marketAction === 'return' }" @click="marketAction = marketAction === 'return' ? null : 'return'">
-            {{ marketAction === "return" ? "选择归还牌" : "归还" }}
+            {{ marketAction === "return" ? "取消归还" : "归还" }}
           </button>
         </div>
-        <p v-if="snap.players[snap.currentPlayerIdx]?.borrowedCardId" class="dim">
-          你持有借牌：{{ snap.players[snap.currentPlayerIdx]?.borrowedCardId }}（{{ snap.round }} / 期限 {{ snap.players[snap.currentPlayerIdx]?.borrowDeadlineRound }} 轮）
+        <p v-if="marketHint" class="dim market-hint">{{ marketHint }}</p>
+        <p v-if="snap.players[viewPlayerId]?.borrowedCardId" class="dim borrow-info">
+          借牌中 · 期限：第 {{ snap.players[viewPlayerId]?.borrowDeadlineRound }} 轮
         </p>
       </aside>
 
@@ -358,6 +420,7 @@ const teamLabel = (t: Team) =>
           </template>
           <template v-else-if="isTurnView && snap.phase === 'play'">
             <button class="danger" :disabled="plays.length > 0" @click="store.cannotPlay()">无法出牌</button>
+            <button v-if="canSkipPlay" class="skip" @click="store.playCard(skipCardId!, { ph10Skip: true })">用技能跳过本回合（H）</button>
             <button v-if="canChallenge" @click="challengeOpen = true">质疑</button>
           </template>
           <template v-else-if="!isTurnView && (snap.phase === 'turn-start' || snap.phase === 'play')">
@@ -390,19 +453,16 @@ const teamLabel = (t: Team) =>
           <span>「{{ selectedCard.name }}」怎么出：</span>
           <button v-for="(o, i) in optionsForSelected" :key="'c' + i" @click="doPlay(o)">
             <template v-if="o.kind === 'element'">作为 {{ o.element }}（pH {{ selectedCard.ph }}）</template>
-            <template v-else-if="o.kind === 'number'">数字 {{ o.value }}</template>
+            <template v-else-if="o.kind === 'number'">数字 {{ o.displayValue ?? o.value }}<template v-if="o.displayValue !== undefined && o.displayValue !== o.value">（原{{ o.value }}）</template></template>
             <template v-else>符号 {{ o.symbol }}</template>
             <template v-if="o.skill === 'ph10'"> · pH×10</template>
             <template v-else-if="o.skill === 'mix'"> · 混用</template>
           </button>
           <button v-for="(o, i) in riskyForSelected" :key="'r' + i" class="risky" @click="doPlay(o)">
             <template v-if="o.kind === 'element'">冒险：作为 {{ o.element }}</template>
-            <template v-else-if="o.kind === 'number'">冒险：数字 {{ o.value }}</template>
+            <template v-else-if="o.kind === 'number'">冒险：数字 {{ o.displayValue ?? o.value }}<template v-if="o.displayValue !== undefined && o.displayValue !== o.value">（原{{ o.value }}）</template></template>
             <template v-else>冒险：符号 {{ o.symbol }}</template>
             <span class="risk-tag">将投票</span>
-          </button>
-          <button v-if="plays.some((o) => o.skill === 'ph10-skip')" class="skip" @click="store.playCard(selectedCard!.instanceId, { ph10Skip: true })">
-            用技能跳过本回合出牌（H pH=0.1）
           </button>
         </div>
 
@@ -412,15 +472,25 @@ const teamLabel = (t: Team) =>
             <span class="dim sort-toggle" @click="store.toggleSortHand()">{{ store.sortHand ? "整理中 ✓" : "未整理" }}</span>
           </h3>
           <div class="hand">
-            <div v-for="card in currentHand" :key="card.instanceId" class="hand-card" @click="selectCard(card)">
+            <div v-for="card in currentHand" :key="card.instanceId" class="hand-card"
+              :class="{ pledgeable: marketAction === 'borrow' && canBorrow, returnable: marketAction === 'return' && canReturnCard(card) }"
+              @click="marketAction === 'borrow' && canBorrow ? pickPledge(card) : marketAction === 'return' && canReturnCard(card) ? doReturn(card) : selectCard(card)">
               <CardView
                 :card="card"
                 :selected="selectedCardId === card.instanceId"
                 :override-value="numberOverride(card, viewPlayerId)"
                 :dimmed="!isTurnView || (!plays.some((p) => p.cardId === card.instanceId) && !risky.some((p) => p.cardId === card.instanceId))"
               />
-              <div v-if="marketAction === 'borrow' && canBorrow" class="hand-action" @click.stop="pickPledge(card)">抵押</div>
-              <div v-else-if="marketAction === 'return' && canReturn" class="hand-action" @click.stop="doReturn(card)">归还</div>
+            </div>
+          </div>
+          <!-- 粉牌历史（问题5）：吃到的粉牌，active 正常 / once 一次性 / expired 已失效 -->
+          <div v-if="pinkHistory.length" class="pink-zone">
+            <h4>粉牌 · {{ viewPlayer?.name }}（最近 {{ pinkHistory.length }} 张）</h4>
+            <div class="pink-row">
+              <div v-for="(rec, i) in pinkHistory" :key="rec.id" class="pink-item"
+                :title="rec.status === 'expired' ? `${rec.name} · 已于此前失效` : rec.status === 'once' ? `${rec.name} · 一次性已结算` : `${rec.name} · 生效中（第 ${rec.acquiredRound} 轮获得）`">
+                <CardView v-if="pinkCard(rec)" :card="pinkCard(rec)!" :state="rec.status" :dimmed="i >= 6" />
+              </div>
             </div>
           </div>
         </div>
@@ -485,7 +555,25 @@ const teamLabel = (t: Team) =>
     <ChallengeModal v-if="challengeOpen" @close="challengeOpen = false" />
     <LiabilityModal v-if="snap.phase === 'liability' && snap.liabilityPending" />
     <MarketCounterModal v-if="snap.phase === 'counter' && snap.marketCounterPending" />
+    <DiscardModal v-if="snap.phase === 'discard' && snap.discardPending" @close="" />
     <SaveModal v-if="saveOpen" @close="saveOpen = false" />
+    <!-- 牌堆详情弹窗（问题2） -->
+    <div v-if="pileDetail" class="overlay" @click.self="pileDetail = null">
+      <div class="overlay-card pile-detail">
+        <h3>{{ pileDetail.label }}牌堆 · 剩余 {{ pileDetail.items.reduce((s, x) => s + x.count, 0) }} 张</h3>
+        <div v-if="pileDetail.items.length" class="pile-list">
+          <div v-for="(it, i) in pileDetail.items" :key="i" class="pile-item">
+            <span class="pile-name">{{ it.name }}</span>
+            <span class="pile-bar"><i :style="{ width: Math.max(4, Math.round((it.count / pileDetail.items[0].count) * 100)) + '%' }"></i></span>
+            <span class="pile-n">{{ it.count }}</span>
+          </div>
+        </div>
+        <p v-else class="dim">该牌堆已空</p>
+        <div class="actions">
+          <button class="ghost" @click="pileDetail = null">关闭</button>
+        </div>
+      </div>
+    </div>
     <!-- 即时技能预览确认（issue：#1） -->
     <div v-if="skillConfirm" class="overlay" @click.self="skillConfirm = null">
       <div class="overlay-card">
@@ -656,6 +744,54 @@ const teamLabel = (t: Team) =>
   min-width: 22px;
   text-align: center;
 }
+.pile:hover .top {
+  filter: brightness(1.25);
+}
+/* 牌堆详情弹窗（问题2） */
+.pile-detail {
+  min-width: 320px;
+  max-height: 70vh;
+  overflow-y: auto;
+  text-align: left;
+}
+.pile-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 12px 0;
+}
+.pile-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.pile-name {
+  width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+}
+.pile-bar {
+  flex: 1;
+  height: 8px;
+  background: #ffffff12;
+  border-radius: 4px;
+  overflow: hidden;
+}
+.pile-bar i {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, var(--neutral), var(--alkali));
+  border-radius: 4px;
+}
+.pile-n {
+  width: 28px;
+  text-align: right;
+  font-family: var(--mono);
+  color: var(--ink-dim);
+}
 .skill-effect {
   color: #ffb3b3;
   font-weight: 700;
@@ -742,6 +878,16 @@ const teamLabel = (t: Team) =>
   display: flex;
   gap: 6px;
   margin-top: 10px;
+}
+.market-hint {
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.borrow-info {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: var(--acid);
 }
 .board {
   min-height: 150px;
@@ -863,6 +1009,28 @@ const teamLabel = (t: Team) =>
 .sort-toggle:hover {
   color: var(--text);
 }
+/* 粉牌历史区（问题5） */
+.pink-zone {
+  margin-top: 10px;
+  border-top: 1px dashed var(--line);
+  padding-top: 8px;
+}
+.pink-zone h4 {
+  margin: 0 0 6px;
+  font-size: 11px;
+  color: var(--ink-faint);
+  letter-spacing: 1px;
+}
+.pink-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.pink-item .card {
+  width: 52px;
+  height: 74px;
+  font-size: 10px;
+}
 .hand {
   display: flex;
   flex-wrap: wrap;
@@ -872,23 +1040,25 @@ const teamLabel = (t: Team) =>
   position: relative;
   cursor: pointer;
 }
+/* 市场抵押/归还：整卡高亮描边，点击即执行（问题4） */
+.hand-card.pledgeable {
+  outline: 2px dashed var(--acid);
+  outline-offset: 2px;
+}
+.hand-card.pledgeable:hover .card,
+.hand-card.returnable:hover .card {
+  transform: translateY(-4px);
+  border-color: #ffffff4d;
+}
+.hand-card.returnable {
+  outline: 2px solid var(--neutral);
+  outline-offset: 2px;
+}
 .hand-card:hover .card {
   transform: translateY(-4px);
   border-color: #ffffff4d;
 }
-.hand-action {
-  position: absolute;
-  top: -12px;
-  left: 0;
-  right: 0;
-  text-align: center;
-  background: var(--warn);
-  color: #1a1206;
-  border-radius: 4px;
-  font-size: 11px;
-  font-weight: 700;
-  padding: 1px 0;
-}
+
 .beaker {
   border-radius: 8px;
   padding: 8px;

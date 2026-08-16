@@ -65,16 +65,22 @@ export type Composition = Record<string, number>;
 
 /** 已解析的场上化合物 */
 export interface Compound {
-  /** 元素 → 累计下标（含数字绝对值+1 修正） */
+  /** 元素 → 累计下标（含数字绝对值+1 修正；evaluate 后为最佳匹配组成） */
   composition: Composition;
   /** 组成该化合物的牌（元素/数字，按摆放顺序） */
   cards: Card[];
-  /** 是否与真实化合物精确匹配 */
+  /** 是否与真实化合物精确匹配（∃ 数字分配，自由分配模型） */
   complete: boolean;
-  /** 是否可被某真实化合物前缀覆盖 */
+  /** 是否可被某真实化合物前缀覆盖（∃ 数字分配，自由分配模型） */
   covered: boolean;
   /** 创建/最后一张牌由谁打出 */
   lastPlayerId: number;
+  /** 去重元素（按首次出现顺序） */
+  elementList: string[];
+  /** 各元素出现次数（重复出现累加隐含下标） */
+  occurrence: Record<string, number>;
+  /** 数字牌值（按出现顺序） */
+  digitList: number[];
 }
 
 /** 场上解析结果 */

@@ -12,6 +12,8 @@ const props = defineProps<{
   asElement?: string;
   /** 数字牌修正后的显示值（如「数字绝对值+1」惩罚，issue：#8）；大数字显示新值并标注原值 */
   overrideValue?: number;
+  /** 粉牌历史状态（问题5）：once=一次性已结算；expired=限期已失效（灰度+斜纹） */
+  state?: "active" | "once" | "expired";
 }>();
 
 const isElement = computed(() => props.card.type === "element");
@@ -46,7 +48,7 @@ const title = computed(() => {
 </script>
 
 <template>
-  <div class="card" :class="[cls, { selected, dimmed, facedown: faceDown }]">
+  <div class="card" :class="[cls, { selected, dimmed, facedown: faceDown }, props.state ?? '']">
     <template v-if="!faceDown">
       <div class="head">
         <span class="name" :title="title">{{ card.name }}</span>
@@ -64,6 +66,8 @@ const title = computed(() => {
         <span v-if="specialBadge" class="badge">{{ specialBadge }}</span>
         <span v-if="card.alias.length" class="badge">≥4 可当{{ card.alias.join("/") }}</span>
         <span v-if="badge" class="badge">{{ badge }}</span>
+        <span v-if="props.state === 'once'" class="badge once">一次性</span>
+        <span v-if="props.state === 'expired'" class="badge expired">已失效</span>
       </div>
     </template>
     <div v-else class="glyph"><span class="q">?</span></div>
@@ -203,5 +207,32 @@ const title = computed(() => {
   background: #b07a2a44;
   border-color: #b07a2a;
   color: #ffe9b8;
+}
+.badge.once {
+  background: #3d4f6b;
+  border-color: #4a6180;
+  color: #c9d6e6;
+}
+.badge.expired {
+  background: #3a3f4a;
+  border-color: #5a5f6b;
+  color: #a8adb8;
+}
+/* 已失效：灰度 + 对角斜纹 + 半透明 */
+.expired {
+  filter: grayscale(1) opacity(0.55);
+  border-color: #555a66;
+  box-shadow: none;
+}
+.expired::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 6px;
+  background: repeating-linear-gradient(45deg, transparent 0 6px, #0000002e 6px 8px);
+  pointer-events: none;
+}
+.once {
+  filter: saturate(0.8);
 }
 </style>

@@ -20,6 +20,7 @@ export type Command =
   | { type: "borrow"; slotIndex: number; replacementCardId: string; playerId?: number }
   | { type: "returnBorrow"; cardId: string; playerId?: number }
   | { type: "resolveMarketCounter"; veto: boolean }
+  | { type: "resolveDiscard"; cardIds: string[] }
   | { type: "useSkill"; skillId: string; deck?: "element" | "number" | "symbol"; targetPlayerId?: number; category?: "element" | "number"; bannedFormula?: string; suggestion?: string }
   | { type: "skillResolve"; order?: string[]; take?: string; give?: string; discard?: string; cancel?: boolean }
   | { type: "finishTurnStart" }
@@ -86,6 +87,9 @@ export class LocalGameHost implements GameHost {
         break;
       case "resolveMarketCounter":
         g.resolveMarketCounter(cmd.veto);
+        break;
+      case "resolveDiscard":
+        g.resolveDiscard(cmd.cardIds);
         break;
       case "useSkill":
         g.useSkill(cmd.skillId as never, {

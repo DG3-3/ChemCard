@@ -1,14 +1,15 @@
 /**
  * 化学式/方程式引擎（FR-3.3）
  *
- * 摆放规则（D-19，已确认）：
- * - 场上为线性牌序，与化学式书写顺序一致；每个化合物首牌必须是元素牌。
- * - **数字牌不必紧跟元素**：化合物内数字牌按打出顺序，依次分配给按打出顺序打出的元素
- *   （第 i 张数字牌 → 第 i 个元素；无数字的元素隐含下标 1）。
- *   例：Cu 2 O 5 H 2 C 与 Cu O H C 2 5 2 均解析为 {Cu:2, O:5, H:2, C:1}。
- * - 同一元素在一个化合物中默认只打一次（D-22）；重复打出时**允许冒险落场并触发投票**（issue：#10），
- *   投票通过后下标按「各次出现累加」解析。
- * - 化合物合法性 = 前缀覆盖（D-11）；符号封口需当前化合物与真实化合物精确匹配（D-10）。
+ * 摆放规则（用户修订）：
+ * - 场上为线性牌序；每个化合物**首牌必须是元素牌**（结构约束）。
+ * - 首牌之后**顺序完全自由**（元素/数字可任意交错打出）。
+ * - **总体合法性 = 存在一种「数字→元素」的分配**（每张数字用一次、每元素至多一张数字），
+ *   使全部元素与数字能组成一个真实化合物（前缀覆盖可继续；精确匹配可封口）。
+ *   例：H 2 4 S O 与 H 2 S O 4 均可解析为 {H:2, S:1, O:4}（H₂SO₄）；
+ *   Cu 2 3（数字多于元素）无法分配 → 不可解析（不能作 Cu₅，需一张 5）。
+ * - 无数字的元素下标 = 出现次数（D-34 重复出现隐含累加）；有数字的元素下标 = 数字值。
+ * - 同元素重复打出允许冒险落场并触发投票（D-34）。
  */
 
 import type { Card, Composition, Compound, ParsedBoard } from "./types";
@@ -69,17 +70,15 @@ export function equationConservationBroken(tokens: BoardToken[], intent: PlayInt
   return false;
 }
 
-/** 解析场上牌序 → 结构 */
+/** 解析场上牌序 → 结构（自由分配模型）：每化合物收集去重元素/出现次数/数字列表；
+ *  composition 先用「默认分配」（第 i 张数字 → 第 i 个元素）填充供展示，
+ *  合法性判定由 evaluateBoard/evaluateCompound 以存在性分配完成。 */
 export function parseBoard(tokens: BoardToken[]): ParsedBoard {
   const reactants: Compound[] = [];
   const products: Compound[] = [];
   let equalsPlayed = false;
   let current: Compound | null = null;
   let side: Compound[] = reactants;
-  /** 当前化合物按打出顺序的元素列表 */
-  let pendingElements: string[] = [];
-  /** 当前化合物已分配的数字数量 */
-  let numberCount = 0;
 
   const startCompound = (): Compound => {
     const c: Compound = {
@@ -88,27 +87,18 @@ export function parseBoard(tokens: BoardToken[]): ParsedBoard {
       complete: false,
       covered: false,
       lastPlayerId: -1,
+      elementList: [],
+      occurrence: {},
+      digitList: [],
     };
     side.push(c);
     current = c;
-    pendingElements = [];
-    numberCount = 0;
     return c;
-  };
-
-  const closeCompound = () => {
-    // 未分配到数字的元素 → 隐含下标 1（重复出现时累加）
-    if (current) {
-      for (const el of pendingElements.slice(numberCount)) {
-        current.composition[el] = (current.composition[el] ?? 0) + 1;
-      }
-    }
   };
 
   for (const token of tokens) {
     const card = token.card;
     if (card.type === "symbol") {
-      closeCompound();
       if (card.symbol === "=") {
         equalsPlayed = true;
         side = products;
@@ -118,42 +108,105 @@ export function parseBoard(tokens: BoardToken[]): ParsedBoard {
       }
     } else if (card.type === "element") {
       if (!current) current = startCompound();
-      // 替代元素（限制牌/混用技能）按**打出时的元素**计入化合物（issue：#5 修正：
-      // 手牌被当作不同元素时，场上以替代元素计，避免同元素重复无法识别）
+      // 替代元素（限制牌/混用技能）按**打出时的元素**计入化合物（D-35）
       const el = token.asElement ?? card.element!;
-      pendingElements.push(el);
+      if (current.occurrence[el] === undefined) {
+        current.elementList.push(el);
+        current.occurrence[el] = 0;
+      }
+      current.occurrence[el]++;
       current.cards.push(card);
       current.lastPlayerId = token.playerId;
     } else if (card.type === "number") {
       if (!current) throw new Error("数字牌前无化合物");
-      // D-19：第 numberCount 张数字牌分配给第 numberCount 个元素；重复元素时累加
-      if (numberCount >= pendingElements.length) {
-        throw new Error("数字牌数量超过该化合物的元素数量");
-      }
-      const target = pendingElements[numberCount]!;
-      current.composition[target] = (current.composition[target] ?? 0) + token.value;
-      numberCount++;
+      current.digitList.push(token.value);
       current.cards.push(card);
       current.lastPlayerId = token.playerId;
     }
   }
-  closeCompound();
+
+  // 默认分配（展示用）：有数字的元素 = 数字值（第 i 张数字 → 第 i 个元素）；无数字 = 出现次数；
+  // 数字多于元素（不可解析）时保持出现次数基础值（covered/complete 恒 false）。
+  for (const c of [...reactants, ...products]) {
+    for (const el of c.elementList) c.composition[el] = c.occurrence[el]!;
+    c.digitList.forEach((v, i) => {
+      const el = c.elementList[i];
+      if (el !== undefined) c.composition[el] = v;
+    });
+  }
 
   return { reactants, products, equalsPlayed, current, cards: tokens.map((t) => t.card) };
 }
 
-/** 评估化合物合法性状态（complete = 精确匹配；covered = 前缀覆盖） */
+/**
+ * 评估单个化合物的合法状态（自由分配模型）：枚举「数字→元素」单射分配，
+ * 只要存在一种分配使组成被真实化合物前缀覆盖/精确匹配即 covered/complete。
+ * 找到匹配时回填 composition 为最佳匹配组成（供展示与禁化学式判定）。
+ */
+export function evaluateCompound(c: Compound, ctx: FormulaContext): void {
+  const { elementList, digitList, occurrence } = c;
+  if (digitList.length > elementList.length) {
+    c.covered = false;
+    c.complete = false;
+    return;
+  }
+  const m = elementList.length;
+  const n = digitList.length;
+  const used = new Array<boolean>(m).fill(false);
+  const assign = new Array<number>(n).fill(-1);
+  let bestExact: Composition | null = null;
+  let bestCover: Composition | null = null;
+  const build = (): Composition => {
+    const out: Composition = {};
+    elementList.forEach((el, i) => {
+      let v = occurrence[el]!;
+      for (let k = 0; k < n; k++) {
+        if (assign[k] === i) {
+          v = digitList[k]!;
+          break;
+        }
+      }
+      out[el] = v;
+    });
+    return out;
+  };
+  const dfs = (k: number): void => {
+    if (k === n) {
+      const comp = build();
+      if (ctx.hasExact(comp)) {
+        if (!bestExact) bestExact = comp;
+      } else if (ctx.hasCover(comp) && !bestCover) {
+        bestCover = comp;
+      }
+      return;
+    }
+    for (let i = 0; i < m; i++) {
+      if (used[i]) continue;
+      used[i] = true;
+      assign[k] = i;
+      dfs(k + 1);
+      used[i] = false;
+      assign[k] = -1;
+    }
+  };
+  dfs(0);
+  c.complete = bestExact !== null;
+  c.covered = bestExact !== null || bestCover !== null;
+  if (bestExact) c.composition = bestExact;
+  else if (bestCover) c.composition = bestCover;
+}
+
+/** 评估化合物合法性状态（complete = 存在精确匹配；covered = 存在前缀覆盖） */
 export function evaluateBoard(parsed: ParsedBoard, ctx: FormulaContext): void {
   for (const c of [...parsed.reactants, ...parsed.products]) {
-    c.covered = ctx.hasCover(c.composition);
-    c.complete = ctx.hasExact(c.composition);
+    evaluateCompound(c, ctx);
   }
 }
 
 /**
  * 检查一次出牌是否被允许。
- * - 结构违规：直接拒绝（ok=false）
- * - 化学违规：允许落场（ok=true, vote=true，随后触发投票）
+ * - 结构违规（首牌非元素/数字无化合物/等号重复）：直接拒绝（ok=false）
+ * - 化学违规（无法凑成真实化合物）：允许落场（ok=true, vote=true，随后触发投票）
  */
 export function checkPlay(tokens: BoardToken[], intent: PlayIntent, ctx: FormulaContext): PlayCheck {
   if (intent.kind === "element") {
@@ -161,7 +214,7 @@ export function checkPlay(tokens: BoardToken[], intent: PlayIntent, ctx: Formula
     const parsed = parseBoard(tokens);
     const cur = parsed.current;
     if (cur && cur.composition[intent.element] !== undefined) {
-      // 同元素重复打出（D-22）：允许冒险落场并触发全员投票（issue：#10）
+      // 同元素重复打出（D-22/D-34）：允许冒险落场并触发全员投票
       return { ok: true, vote: true, reason: `元素 ${intent.element} 已在当前化合物中出现过` };
     }
     return { ok: true };
@@ -170,9 +223,9 @@ export function checkPlay(tokens: BoardToken[], intent: PlayIntent, ctx: Formula
   if (intent.kind === "number") {
     const parsed = parseBoard(tokens);
     const cur = parsed.current;
-    // 数字数不得超过已打出的元素数（化合物首牌必须是元素，D-19）
-    if (!cur || cur.cards.filter((c) => c.type === "element").length <= cur.cards.filter((c) => c.type === "number").length) {
-      return { ok: false, reason: "数字牌数量超过该化合物的元素数量" };
+    // 数字牌必须落在已有化合物上（化合物首牌必须是元素）；数量/位置不限制（自由分配模型）
+    if (!cur) {
+      return { ok: false, reason: "数字牌前没有化合物" };
     }
     if (intent.value > ctx.maxNumber) {
       // 数字上限超限 → 允许落场但触发投票（FR-3.3.4）
@@ -184,11 +237,12 @@ export function checkPlay(tokens: BoardToken[], intent: PlayIntent, ctx: Formula
   // 符号牌
   const parsed = parseBoard(tokens);
   const current = parsed.current;
-  if (!current || Object.keys(current.composition).length === 0) {
+  if (!current || current.elementList.length === 0) {
     return { ok: false, reason: "场上没有可封口的化合物" };
   }
-  if (!ctx.hasExact(current.composition)) {
-    // 未完成 → 允许冒险落场并触发全员投票（issue：#7）
+  // 存在性判定：当前化合物是否存在精确匹配的分配（否则冒险落场+投票）
+  evaluateCompound(current, ctx);
+  if (!current.complete) {
     return { ok: true, vote: true, reason: "当前化合物未完成（需与真实化合物完全匹配）" };
   }
   if (intent.symbol === "=" && parsed.equalsPlayed) {
@@ -249,9 +303,18 @@ export function compositionsEqual(a: Composition, b: Composition): boolean {
   return true;
 }
 
-/** 该牌落场后的化合物组成（用于化学覆盖判定；符号牌返回 null） */
-export function compositionAfter(tokens: BoardToken[], intent: PlayIntent): Composition | null {
-  if (intent.kind === "symbol") return null;
+export interface CompositionAfter {
+  /** 最佳匹配组成（存在可覆盖分配时的匹配组成；未覆盖时 = 默认分配组成） */
+  composition: Composition | null;
+  /** 数字多于元素（暂不可解析）：放行不投票，等元素补齐后再判定 */
+  overflow: boolean;
+  /** 是否存在可覆盖的分配 */
+  covered: boolean;
+}
+
+/** 该牌落场后的目标化合物评估（自由分配模型）；符号牌返回 null */
+export function compositionAfter(tokens: BoardToken[], intent: PlayIntent, ctx: FormulaContext): CompositionAfter {
+  if (intent.kind === "symbol") return { composition: null, overflow: false, covered: false };
   const all: BoardToken[] = [
     ...tokens,
     intent.kind === "element"
@@ -264,11 +327,18 @@ export function compositionAfter(tokens: BoardToken[], intent: PlayIntent): Comp
         }
       : { card: intent.card, playerId: 0, value: intent.effectiveValue ?? intent.value },
   ];
+  let parsed: ParsedBoard;
   try {
-    const parsed = parseBoard(all);
-    return parsed.current?.composition ?? null;
+    parsed = parseBoard(all);
   } catch {
-    // 结构非法（如同元素重复）→ null
-    return null;
+    return { composition: null, overflow: false, covered: false };
   }
+  const cur = parsed.current;
+  if (!cur) return { composition: null, overflow: false, covered: false };
+  if (cur.digitList.length > cur.elementList.length) {
+    // 数字过多：暂不可解析（如 H 2 4 打 4 时元素未补全），放行等待元素
+    return { composition: cur.composition, overflow: true, covered: false };
+  }
+  evaluateCompound(cur, ctx);
+  return { composition: cur.covered ? cur.composition : null, overflow: false, covered: cur.covered };
 }

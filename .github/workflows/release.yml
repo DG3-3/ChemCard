@@ -24,7 +24,7 @@ jobs:
       - name: Rust 工具链
         uses: dtolnay/rust-toolchain@stable
 
-      - uses: dtolnay/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
 

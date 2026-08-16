@@ -121,7 +121,7 @@ function start() {
     </label>
 
     <div class="names">
-      <label v-for="(n, i) in names" :key="i">
+      <label v-for="(_n, i) in names" :key="i">
         {{ i + 1 }} 号
         <input v-model="names[i]" placeholder="玩家名" />
       </label>
